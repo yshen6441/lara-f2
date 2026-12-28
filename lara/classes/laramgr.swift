@@ -584,13 +584,16 @@ final class laramgr: ObservableObject {
             // user-page fake mbuf (#94). On MTE hardware the ANE backend is
             // released after carrier setup, so a closed carrier could not be
             // recreated on foreground; keep it active there.
-            if ds_mte_carrier_only() != 0 || ds_terminus_runtime_ready() != 0 {
-                // Keep the carrier active across background for Terminus runtime
-                // targets so foreground resume is instant and RemoteCall can be
-                // rebuilt over the existing carrier without a 35s bulk socket
-                // setup. Overlays/RemoteCall are still destroyed above.
-                print("[lifecycle] suspendForBackground: Terminus/MTE runtime active; keeping socket carrier active for fast resume")
+            if ds_mte_carrier_only() != 0 {
+                // MTE hardware: the ANE backend is released after carrier
+                // setup, so a closed carrier could not be recreated on
+                // foreground. Keep it active there only.
+                print("[lifecycle] suspendForBackground: MTE carrier-only runtime active; keeping socket carrier active")
             } else {
+                // Always restore the kernel socket queue and close the
+                // carrier fds on background (including Terminus runtime).
+                // Keeping a user-page fake mbuf socket alive risks an
+                // sbflush panic when the app is swiped away/killed.
                 ds_suspend_carrier()
             }
             print("[lifecycle] suspendForBackground cleanup done (carrier suspended)")
