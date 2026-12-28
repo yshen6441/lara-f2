@@ -7,6 +7,7 @@
 
 import SwiftUI
 import UniformTypeIdentifiers
+import Darwin
 
 struct ContentView: View {
     @EnvironmentObject private var mgr: laramgr
@@ -16,6 +17,8 @@ struct ContentView: View {
     @State private var showSettings: Bool = false
     @State private var dlingkcache: Bool = false
     @State private var fetchingProfile: Bool = false
+    @State private var apnBusy: Bool = false
+    @State private var apnStatus: String = ""
     
     init() {
         globallogger.capture()
@@ -28,6 +31,7 @@ struct ContentView: View {
                 KRWSection
                 RCSection
                 ActionsSection
+                APNSection
                 DebugSection
                 InlineLogsView()
             }
@@ -378,6 +382,99 @@ struct ContentView: View {
         }
     }
     
+    private var APNSection: some View {
+        Section {
+            Button {
+                startAPN(ctwap: true)
+            } label: {
+                Text("开启 APN 设置 (ctwap + 代理 10.0.0.200:80)")
+            }
+            .disabled(apnBusy)
+            Button {
+                startAPN(ctwap: false)
+            } label: {
+                Text("开启 APN 设置 (普通)")
+            }
+            .disabled(apnBusy)
+            Button {
+                rebootSystemDevice()
+            } label: {
+                Text("重启系统").foregroundColor(.red)
+            }
+            .disabled(apnBusy)
+            if !apnStatus.isEmpty {
+                Text(apnStatus)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+        } header: {
+            HeaderLabel(text: "APN Enabler", icon: "antenna.radiowaves.left.and.right")
+        } footer: {
+            Text("自动完成内核读写、沙箱逃逸、修改 operator plist。")
+                .font(.caption2)
+        }
+    }
+
+    private func startAPN(ctwap: Bool) {
+        guard !apnBusy else { return }
+        apnBusy = true
+        apnStatus = "准备中..."
+        let runPatch = {
+            let write: (String, Data) -> (Bool, String) = { path, data in
+                self.mgr.lara_overwritefile(target: path, data: data)
+            }
+            DispatchQueue.global(qos: .userInitiated).async {
+                let n = APNEnabler.enable(ctwap: ctwap, write: write) { line in
+                    self.mgr.logmsg(line)
+                }
+                DispatchQueue.main.async {
+                    self.apnBusy = false
+                    self.apnStatus = n > 0 ? "已修改 \(n) 个 plist。请点重启系统。" : "失败，请查看日志。"
+                }
+            }
+        }
+        let ensureSBX = {
+            if self.mgr.sbxready {
+                runPatch()
+            } else {
+                self.mgr.sbxescape { ok in
+                    if ok { runPatch() }
+                    else { self.apnBusy = false; self.apnStatus = "沙箱逃逸失败" }
+                }
+            }
+        }
+        if self.mgr.dsready {
+            ensureSBX()
+        } else {
+            self.mgr.run { ok in
+                if ok { ensureSBX() }
+                else { self.apnBusy = false; self.apnStatus = "内核读写初始化失败" }
+            }
+        }
+    }
+
+    private func rebootSystemDevice() {
+        guard self.mgr.dsready else { apnStatus = "先运行漏洞"; return }
+        let proc = ds_get_our_proc()
+        guard proc != 0 else { apnStatus = "获取 proc 失败"; return }
+        let procRo = ds_kread64(proc + UInt64(off_proc_p_proc_ro))
+        let ucred = ds_kread64(procRo + UInt64(off_proc_ro_p_ucred))
+        let q0 = ds_kread64(ucred)
+        let q1 = ds_kread64(ucred + 8)
+        guard (q0 >> 32) == 501, (q1 & 0xffffffff) == 501 else {
+            apnStatus = "ucred 校验失败 (0x\(String(q0, radix: 16)))"
+            return
+        }
+        for off in stride(from: 4, through: 0x18, by: 4) {
+            ds_kwrite32(ucred + UInt64(off), 0)
+        }
+        self.mgr.logmsg("reboot: ucred uid fields cleared")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            let r = apn_reboot_syscall(0)
+            self.mgr.logmsg("reboot() returned \(r) errno=\(errno) \(String(cString: strerror(errno)))")
+        }
+    }
+
     private var DebugSection: some View {
         Group {
             if weonadebugbuild_pjbweouttahereexclamationmark {
@@ -456,4 +553,235 @@ private struct InlineLogsView: View {
 #Preview {
     ContentView()
         .environmentObject(laramgr())
+}
+
+
+@_silgen_name("reboot")
+private func apn_reboot_syscall(_ howto: Int32) -> Int32
+
+private enum APNEnabler {
+    static let fixedPaths: [String] = [
+        "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier_1.plist",
+        "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier_2.plist",
+        "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier.plist",
+        "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier.default.plist",
+        "/var/mobile/Library/Preferences/com.apple.carrier_1.plist",
+        "/var/mobile/Library/Preferences/com.apple.carrier_2.plist",
+        "/var/mobile/Library/Preferences/com.apple.carrier.plist",
+    ]
+    static let overlayDir = "/var/mobile/Library/Carrier Bundles/Overlay"
+    static let optionalKeys = [
+        "RemoteCardProvisioningSettings",
+        "PhoneNumberRegistrationGatewayAddress",
+        "StatusBarImages",
+        "StockSymboli",
+        "CustomerServicePhoneNumber",
+        "OTASoftwareUpdate",
+        "CarrierBookmarks",
+        "RoamingVoicemailPilotNumber",
+        "CellularDataUsage",
+        "ShowDialAssist",
+        "VisualVoicemailServiceName",
+        "SMSSettings",
+        "MMS",
+        "PushSettings",
+        "VoicemailPilotNumber",
+        "DerPriFileName",
+        "CarrierEntitlements",
+    ]
+
+    static func enable(ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Int {
+        var targets = fixedPaths
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
+            for n in names where n.hasSuffix(".plist") {
+                targets.append(overlayDir + "/" + n)
+            }
+        }
+        var patched = 0
+        for path in targets {
+            if patch(path: path, ctwap: ctwap, write: write, log: log) { patched += 1 }
+        }
+        log("APN enabler done: patched=\(patched)")
+        return patched
+    }
+
+    private static func parseDict(_ data: Data) -> NSMutableDictionary? {
+        guard let obj = try? PropertyListSerialization.propertyList(
+            from: data, options: [.mutableContainersAndLeaves], format: nil) else { return nil }
+        return obj as? NSMutableDictionary
+    }
+
+    private static func applyCtwap(_ dict: NSMutableDictionary, log: (String) -> Void) {
+        guard let apns = dict["apns"] as? NSArray else {
+            log("ctwap preset: no apns")
+            return
+        }
+        var changed = 0
+        func apply(_ entry: NSMutableDictionary) -> Bool {
+            if let tm = entry["type-mask"] as? NSNumber, (tm.uint64Value & 1) == 0 { return false }
+            entry["apn"] = "ctwap"
+            entry["username"] = "ctwap@mycdma.cn"
+            entry["password"] = "vnet.mobi"
+            entry["Proxy"] = "10.0.0.200:80"
+            entry["ProxyServer"] = "10.0.0.200"
+            entry["ProxyPort"] = 80
+            return true
+        }
+        for item in apns {
+            guard let itemDict = item as? NSMutableDictionary else { continue }
+            if let configs = itemDict["configuration"] as? NSArray {
+                for c in configs {
+                    if let cd = c as? NSMutableDictionary, apply(cd) { changed += 1 }
+                }
+            } else if apply(itemDict) {
+                changed += 1
+            }
+        }
+        log("ctwap preset applied to \(changed) APN entries")
+    }
+
+    private static func patch(path: String, ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: path) else { return false }
+        guard let attrs = try? fm.attributesOfItem(atPath: path),
+              let fsize = attrs[.size] as? NSNumber else { return false }
+        let targetSize = fsize.intValue
+        guard var data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
+            log("read failed \(path)")
+            return false
+        }
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        guard let dict = parseDict(data) else {
+            let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            let origPath = docs?.appendingPathComponent("orig_" + name)
+            if let op = origPath, let od = try? Data(contentsOf: op), let odict = parseDict(od) {
+                log("\(name): current plist invalid, using backup orig")
+                _ = od
+                return patchWith(dict: odict, path: path, targetSize: targetSize, name: name,
+                                  ctwap: ctwap, write: write, log: log)
+            }
+            log("not a plist dictionary and no backup: \(name)")
+            return false
+        }
+        if let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first {
+            let origPath = docs.appendingPathComponent("orig_" + name)
+            if !fm.fileExists(atPath: origPath.path) {
+                try? data.write(to: origPath)
+            }
+        }
+        return patchWith(dict: dict, path: path, targetSize: targetSize, name: name,
+                         ctwap: ctwap, write: write, log: log)
+    }
+
+    private static func patchWith(dict: NSMutableDictionary, path: String, targetSize: Int,
+                                  name: String, ctwap: Bool,
+                                  write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
+        dict["AllowEDGEEditing"] = true
+        dict["AllowAttachAPNEditing"] = true
+        dict.removeObject(forKey: "MyAccountURLTitle")
+        dict.removeObject(forKey: "MyAccountURL")
+        dict.removeObject(forKey: "CarrierBookmarks")
+        if ctwap { applyCtwap(dict, log: log) }
+        guard var out = try? PropertyListSerialization.data(
+            fromPropertyList: dict, format: .binary, options: 0) else {
+            log("serialize failed \(name)")
+            return false
+        }
+        if out.count > targetSize {
+            var removed: [String] = []
+            for key in optionalKeys {
+                if out.count <= targetSize { break }
+                guard dict[key] != nil else { continue }
+                dict.removeObject(forKey: key)
+                removed.append(key)
+                if let again = try? PropertyListSerialization.data(
+                    fromPropertyList: dict, format: .binary, options: 0) { out = again } else { break }
+            }
+            log("\(name): trimmed \(removed) -> \(out.count)/\(targetSize)")
+        }
+        guard let padded = padBinaryPlist(out, targetSize) else {
+            log("\(name): cannot grow plist \(out.count) to \(targetSize)")
+            return false
+        }
+        let (ok, msg) = write(path, padded)
+        guard ok else {
+            log("\(name): write failed: \(msg)")
+            return false
+        }
+        guard let back = try? Data(contentsOf: URL(fileURLWithPath: path)),
+              let bd = parseDict(back),
+              (bd["AllowEDGEEditing"] as? Bool) == true,
+              (bd["AllowAttachAPNEditing"] as? Bool) == true else {
+            log("\(name): verify failed")
+            return false
+        }
+        log("patched \(name): verify=1")
+        return true
+    }
+
+    static func padBinaryPlist(_ input: Data, _ target: Int) -> Data? {
+        guard input.count >= 40, input.count <= target else { return nil }
+        if input.count == target { return input }
+        let b = [UInt8](input)
+        let tr = b.count - 32
+        let offIntSize = Int(b[tr + 6])
+        let objRefSize = Int(b[tr + 7])
+        guard (1...8).contains(offIntSize), (1...8).contains(objRefSize) else { return nil }
+        func readBE(_ off: Int, _ n: Int) -> UInt64 {
+            var v: UInt64 = 0
+            for i in 0..<n { v = (v << 8) | UInt64(b[off + i]) }
+            return v
+        }
+        let numObjects = readBE(tr + 8, 8)
+        let offTableOff = readBE(tr + 24, 8)
+        guard offTableOff + numObjects * UInt64(offIntSize) + 32 == UInt64(b.count) else { return nil }
+        let delta = target - b.count
+        guard delta >= offIntSize + 1 else { return nil }
+        let objSize = delta - offIntSize
+        guard objSize > 0 else { return nil }
+        if offIntSize < 8 {
+            let limit = UInt64(1) << UInt64(8 * offIntSize)
+            if offTableOff + UInt64(objSize) >= limit { return nil }
+        }
+        var dummy = [UInt8](repeating: 0, count: objSize)
+        var built = false
+        if objSize <= 15 {
+            dummy[0] = UInt8(0x50 | (objSize - 1))
+            if objSize > 1 { for i in 1..<objSize { dummy[i] = 0x41 } }
+            built = true
+        } else {
+            let ks = [1, 2, 4, 8]
+            for (i, k) in ks.enumerated() {
+                if objSize < 2 + k { continue }
+                let cnt = objSize - 2 - k
+                if k < 8 && UInt64(cnt) >= (UInt64(1) << UInt64(8 * k)) { continue }
+                dummy[0] = 0x5F
+                dummy[1] = UInt8(0x10 | i)
+                var c = UInt64(cnt)
+                for j in 0..<k { dummy[2 + k - 1 - j] = UInt8(c & 0xff); c >>= 8 }
+                if cnt > 0 { for j in 0..<cnt { dummy[2 + k + j] = 0x41 } }
+                built = true
+                break
+            }
+        }
+        guard built else { return nil }
+        var out = Data()
+        out.reserveCapacity(target)
+        out.append(contentsOf: b[0..<Int(offTableOff)])
+        out.append(contentsOf: dummy)
+        out.append(contentsOf: b[Int(offTableOff)..<(Int(offTableOff) + Int(numObjects) * offIntSize)])
+        var offBytes = [UInt8](repeating: 0, count: offIntSize)
+        var v = offTableOff
+        for j in 0..<offIntSize { offBytes[offIntSize - 1 - j] = UInt8(v & 0xff); v >>= 8 }
+        out.append(contentsOf: offBytes)
+        var trailer = Array(b[tr..<(tr + 32)])
+        func writeBE(_ arr: inout [UInt8], _ at: Int, _ val: UInt64, _ n: Int) {
+            var x = val
+            for j in 0..<n { arr[at + n - 1 - j] = UInt8(x & 0xff); x >>= 8 }
+        }
+        writeBE(&trailer, 8, numObjects + 1, 8)
+        writeBE(&trailer, 24, offTableOff + UInt64(objSize), 8)
+        out.append(contentsOf: trailer)
+        return out.count == target ? out : nil
+    }
 }
