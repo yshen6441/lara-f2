@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var fetchingProfile: Bool = false
     @State private var apnBusy: Bool = false
     @State private var apnStatus: String = ""
+    @State private var apnUidPrepared: Bool = false
     
     init() {
         globallogger.capture()
@@ -429,7 +430,16 @@ struct ContentView: View {
                 }
                 DispatchQueue.main.async {
                     self.apnBusy = false
+                    if n > 0 {
+                        self.apnUidPrepared = APNEnabler.prepareRebootPrivilege { line in
+                            self.mgr.logmsg(line)
+                        }
+                    }
                     self.apnStatus = n > 0 ? "已修改 \(n) 个 plist。请点重启系统。" : "失败，请查看日志。"
+                    // Release the socket mbuf carrier now that the patch is done:
+                    // leaving it active makes the kernel panic in sbflush when
+                    // this app is later killed or evicted while backgrounded.
+                    self.mgr.teardownForLifecycle(reason: "apn-done", reinitAfter: false)
                 }
             }
         }
@@ -454,22 +464,14 @@ struct ContentView: View {
     }
 
     private func rebootSystemDevice() {
-        guard self.mgr.dsready else { apnStatus = "先运行漏洞"; return }
-        let proc = ds_get_our_proc()
-        guard proc != 0 else { apnStatus = "获取 proc 失败"; return }
-        let procRo = ds_kread64(proc + UInt64(off_proc_p_proc_ro))
-        let ucred = ds_kread64(procRo + UInt64(off_proc_ro_p_ucred))
-        let q0 = ds_kread64(ucred)
-        let q1 = ds_kread64(ucred + 8)
-        guard (q0 >> 32) == 501, (q1 & 0xffffffff) == 501 else {
-            apnStatus = "ucred 校验失败 (0x\(String(q0, radix: 16)))"
-            return
+        if !self.apnUidPrepared {
+            guard self.mgr.dsready else { apnStatus = "先运行漏洞"; return }
+            self.apnUidPrepared = APNEnabler.prepareRebootPrivilege { line in
+                self.mgr.logmsg(line)
+            }
+            if !self.apnUidPrepared { apnStatus = "ucred 提权失败"; return }
         }
-        for off in stride(from: 4, through: 0x18, by: 4) {
-            ds_kwrite32(ucred + UInt64(off), 0)
-        }
-        self.mgr.logmsg("reboot: ucred uid fields cleared")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
             let r = apn_reboot_syscall(0)
             self.mgr.logmsg("reboot() returned \(r) errno=\(errno) \(String(cString: strerror(errno)))")
         }
@@ -589,6 +591,26 @@ private enum APNEnabler {
         "DerPriFileName",
         "CarrierEntitlements",
     ]
+
+    static func prepareRebootPrivilege(log: (String) -> Void) -> Bool {
+        let proc = ds_get_our_proc()
+        guard proc != 0 else { log("reboot: no proc"); return false }
+        let procRo = ds_kread64(proc + UInt64(off_proc_p_proc_ro))
+        let ucred = ds_kread64(procRo + UInt64(off_proc_ro_p_ucred))
+        let q0 = ds_kread64(ucred)
+        let q1 = ds_kread64(ucred + 8)
+        guard (q0 >> 32) == 501, (q1 & 0xffffffff) == 501 else {
+            log("reboot: ucred pattern mismatch q0=\(String(q0, radix: 16)) q1=\(String(q1, radix: 16))")
+            return false
+        }
+        for off in stride(from: 4, through: 0x18, by: 4) {
+            ds_kwrite32(ucred + UInt64(off), 0)
+        }
+        let v0 = ds_kread64(ucred)
+        let v1 = ds_kread64(ucred + 8)
+        log("reboot: uid cleared q0=\(String(v0, radix: 16)) q1=\(String(v1, radix: 16))")
+        return (v0 >> 32) == 0 && (v0 & 0xffffffff) != 0
+    }
 
     static func enable(ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Int {
         var targets = fixedPaths
