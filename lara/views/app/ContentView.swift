@@ -650,36 +650,81 @@ private enum APNEnabler {
         let password: String
     }
 
+    private static func operatorNameFor(_ mccmnc: String) -> String {
+        if mccmnc.hasPrefix("460") {
+            let mnc = String(mccmnc.dropFirst(3))
+            if ["00","02","04","07","08"].contains(mnc) { return "中国移动" }
+            if ["01","06","09"].contains(mnc) { return "中国联通" }
+            if ["03","05","11","12"].contains(mnc) { return "中国电信" }
+        }
+        return ""
+    }
+
+    private static func suggestionFor(name: String, mccmnc: String) -> (apn: String, user: String, pass: String) {
+        if name.contains("电信") || name.contains("Telecom") || ["46003","46005","46011","46012"].contains(mccmnc) {
+            return ("ctnet", "ctnet@mycdma.cn", "vnet.mobi")
+        }
+        if name.contains("移动") || name.contains("Mobile") || ["46000","46002","46004","46007","46008"].contains(mccmnc) {
+            return ("cmnet", "", "")
+        }
+        if name.contains("联通") || name.contains("Unicom") || ["46001","46006","46009"].contains(mccmnc) {
+            return ("3gnet", "", "")
+        }
+        return ("", "", "")
+    }
+
+    private static func carrierInfoFromFiles() -> [(name: String, mccmnc: String)] {
+        var out: [(String, String)] = []
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
+            for n in names where n.hasPrefix("device+carrier+") && n.hasSuffix(".plist") {
+                let p = overlayDir + "/" + n
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+                      let d = parseDict(data) else { continue }
+                let cn = d["CarrierName"] as? String ?? ""
+                let parts = n.split(separator: "+")
+                let mccmnc = parts.count > 2 ? String(parts[2]) : ""
+                out.append((cn, mccmnc))
+            }
+        }
+        return out
+    }
+
     static func detectCarrier() -> CarrierSuggestion {
         var detected: [String] = []
-        var result = CarrierSuggestion(text: "未检测到运营商", apn: "", username: "", password: "")
         var apn = ""
         var user = ""
         var pass = ""
+        var entries: [(name: String, mccmnc: String)] = []
         let info = CTTelephonyNetworkInfo()
         if let providers = info.serviceSubscriberCellularProviders {
             for (_, c) in providers {
-                let name = c.carrierName ?? ""
+                let nm = c.carrierName ?? ""
                 let mcc = c.mobileCountryCode ?? ""
                 let mnc = c.mobileNetworkCode ?? ""
-                if name.isEmpty && mcc.isEmpty { continue }
-                detected.append("\(name) \(mcc)\(mnc)")
-                if apn.isEmpty {
-                    if name.contains("电信") || mcc == "460" && ["03", "05", "11", "12"].contains(mnc) {
-                        apn = "ctnet"; user = "ctnet@mycdma.cn"; pass = "vnet.mobi"
-                    } else if name.contains("移动") || mcc == "460" && ["00", "02", "04", "07", "08"].contains(mnc) {
-                        apn = "cmnet"
-                    } else if name.contains("联通") || mcc == "460" && ["01", "06", "09"].contains(mnc) {
-                        apn = "3gnet"
-                    }
-                }
+                // iOS 27 sometimes returns the placeholder 65535 / "--".
+                if mcc.isEmpty || mcc == "65535" || mnc.isEmpty || mnc == "65535" { continue }
+                entries.append((nm == "--" ? "" : nm, mcc + mnc))
             }
         }
-        if detected.isEmpty { return result }
+        if entries.isEmpty {
+            entries = carrierInfoFromFiles()
+        }
+        for e in entries {
+            var disp = e.name
+            if disp.isEmpty { disp = operatorNameFor(e.mccmnc) }
+            let label = disp.isEmpty ? e.mccmnc : "\(disp) (\(e.mccmnc))"
+            if !detected.contains(label) { detected.append(label) }
+            if apn.isEmpty {
+                let sug = suggestionFor(name: e.name, mccmnc: e.mccmnc)
+                apn = sug.apn; user = sug.user; pass = sug.pass
+            }
+        }
+        if detected.isEmpty {
+            return CarrierSuggestion(text: "未检测到运营商", apn: "", username: "", password: "")
+        }
         var s = "检测到: " + detected.joined(separator: " / ")
         if !apn.isEmpty { s += "\n推荐 APN: \(apn) 用户: \(user) 密码: \(pass)" }
-        result = CarrierSuggestion(text: s, apn: apn, username: user, password: pass)
-        return result
+        return CarrierSuggestion(text: s, apn: apn, username: user, password: pass)
     }
 
     struct APNConfig {
@@ -736,7 +781,8 @@ private enum APNEnabler {
                let a3 = att["3GPP"] as? NSDictionary,
                let ap = a3["apn"] as? String { attach = ap }
             let body = items.isEmpty ? "无 apns" : items.joined(separator: ", ")
-            lines.append("\(name)\n  \(body)\n  attach: \(attach)")
+            let cname = dict["CarrierName"] as? String ?? ""
+            lines.append("\(name) \(cname.isEmpty ? "" : "[\(cname)]")\n  \(body)\n  attach: \(attach)")
         }
         return lines.isEmpty ? "未找到 carrier plist" : lines.joined(separator: "\n")
     }
