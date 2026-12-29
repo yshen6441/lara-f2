@@ -673,6 +673,29 @@ private enum APNEnabler {
         return ("", "", "")
     }
 
+    private static func carrierInfoFromPrefs() -> (name: String, mccmnc: String)? {
+        let paths = [
+            "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier_1.plist",
+            "/var/mobile/Library/Preferences/com.apple.carrier_1.plist",
+            "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier.plist",
+            "/var/mobile/Library/Carrier Bundles/Library/Preferences/com.apple.carrier.default.plist",
+        ]
+        for p in paths {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: p)),
+                  let d = parseDict(data) else { continue }
+            let cn = d["CarrierName"] as? String ?? ""
+            var mc = ""
+            if let arr = d["SupportedSIMs"] as? NSArray {
+                for x in arr {
+                    if let s = x as? String, !s.isEmpty { mc = s; break }
+                }
+            }
+            if cn.isEmpty && mc.isEmpty { continue }
+            return (cn, mc)
+        }
+        return nil
+    }
+
     private static func carrierInfoFromFiles() -> [(name: String, mccmnc: String)] {
         var out: [(String, String)] = []
         if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
@@ -706,8 +729,13 @@ private enum APNEnabler {
                 entries.append((nm == "--" ? "" : nm, mcc + mnc))
             }
         }
+        if entries.isEmpty, let p = carrierInfoFromPrefs() {
+            entries = [p]
+        }
         if entries.isEmpty {
-            entries = carrierInfoFromFiles()
+            entries = carrierInfoFromFiles().reduce(into: [(name: String, mccmnc: String)]()) { acc, e in
+                if !acc.contains(where: { $0.name == e.name && $0.mccmnc == e.mccmnc }) { acc.append(e) }
+            }
         }
         for e in entries {
             var disp = e.name
