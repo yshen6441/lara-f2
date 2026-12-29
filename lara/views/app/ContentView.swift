@@ -815,9 +815,7 @@ private enum APNEnabler {
     static func writeDict(_ dict: NSMutableDictionary, path: String,
                           write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
         let name = URL(fileURLWithPath: path).lastPathComponent
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
-              let fsize = attrs[.size] as? NSNumber else { return false }
-        let targetSize = fsize.intValue
+        guard let targetSize = fileSize(path), targetSize > 0 else { return false }
         guard var out = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) else {
             log("serialize failed \(name)"); return false
         }
@@ -840,6 +838,12 @@ private enum APNEnabler {
         }
         log("saved \(name)")
         return true
+    }
+
+    private static func fileSize(_ path: String) -> Int? {
+        var st = stat()
+        let r = path.withCString { stat($0, &st) }
+        return r == 0 ? Int(st.st_size) : nil
     }
 
     private static func parseDict(_ data: Data) -> NSMutableDictionary? {
@@ -910,9 +914,7 @@ private enum APNEnabler {
     private static func patch(path: String, config: APNConfig?, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else { return false }
-        guard let attrs = try? fm.attributesOfItem(atPath: path),
-              let fsize = attrs[.size] as? NSNumber else { return false }
-        let targetSize = fsize.intValue
+        guard let targetSize = fileSize(path), targetSize > 0 else { return false }
         guard var data = try? Data(contentsOf: URL(fileURLWithPath: path)) else {
             log("read failed \(path)")
             return false
@@ -1136,33 +1138,96 @@ private struct AttachField {
     var password: String = ""
 }
 
+private struct CarrierFileGroup: Identifiable {
+    let id = UUID()
+    let title: String
+    let detail: String
+    let files: [APNEnabler.CarrierFileInfo]
+}
+
 private struct CarrierDirectoryView: View {
     @EnvironmentObject private var mgr: laramgr
     let onClose: () -> Void
-    @State private var files: [APNEnabler.CarrierFileInfo] = []
+    @State private var groups: [CarrierFileGroup] = []
+
+    private func shortName(_ n: String) -> String {
+        var s = n
+        if s.hasPrefix("device+carrier+") { s = String(s.dropFirst("device+carrier+".count)) }
+        if s.hasSuffix(".plist") { s = String(s.dropLast(6)) }
+        return s
+    }
+
+    private func buildGroups(_ files: [APNEnabler.CarrierFileInfo]) {
+        var current: [APNEnabler.CarrierFileInfo] = []
+        var overlayGroups: [String: [APNEnabler.CarrierFileInfo]] = [:]
+        var order: [String] = []
+        var defaults: [APNEnabler.CarrierFileInfo] = []
+        for f in files {
+            if !f.path.contains("/Overlay/") {
+                current.append(f)
+            } else if f.name.contains("Default.bundle") {
+                defaults.append(f)
+            } else {
+                let parts = f.name.split(separator: "+")
+                let mccmnc = parts.count > 2 ? String(parts[2]) : ""
+                var opName = f.carrierName
+                if opName.isEmpty { opName = mccmnc.isEmpty ? "其他" : mccmnc }
+                let key = opName + (mccmnc.isEmpty ? "" : " (\(mccmnc))")
+                if overlayGroups[key] == nil { order.append(key) }
+                overlayGroups[key, default: []].append(f)
+            }
+        }
+        var g: [CarrierFileGroup] = []
+        if !current.isEmpty {
+            g.append(CarrierFileGroup(title: "当前生效配置",
+                detail: "Library/Carrier Bundles/Library/Preferences 下的当前 SIM 配置（carrier_1 是符号链接，指向目前生效的运营商文件）",
+                files: current))
+        }
+        for key in order {
+            g.append(CarrierFileGroup(title: key,
+                detail: "该运营商的 Overlay 配置（device+carrier），开机时由 CommCenter 载入，改完重启生效",
+                files: overlayGroups[key] ?? []))
+        }
+        if !defaults.isEmpty {
+            g.append(CarrierFileGroup(title: "默认模板",
+                detail: "Default.bundle 兜底模板：SIM 无匹配运营商配置时使用",
+                files: defaults))
+        }
+        groups = g
+    }
 
     var body: some View {
         NavigationStack {
-            List(files) { f in
-                NavigationLink {
-                    CarrierFileEditorView(file: f)
-                } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(f.name).font(.footnote).lineLimit(1)
-                        if !f.carrierName.isEmpty {
-                            Text(f.carrierName).font(.caption2).foregroundColor(.secondary)
+            List {
+                ForEach(groups) { grp in
+                    Section {
+                        ForEach(grp.files) { f in
+                            NavigationLink {
+                                CarrierFileEditorView(file: f)
+                            } label: {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(shortName(f.name)).font(.footnote).lineLimit(1)
+                                    if !f.carrierName.isEmpty {
+                                        Text(f.carrierName).font(.caption2).foregroundColor(.secondary)
+                                    }
+                                }
+                            }
                         }
+                    } header: {
+                        Text(grp.title)
+                    } footer: {
+                        Text(grp.detail).font(.caption2)
                     }
                 }
             }
-            .navigationTitle("运营商目录")
+            .navigationTitle("运营商配置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("关闭") { onClose() }
                 }
             }
-            .onAppear { files = APNEnabler.carrierFiles() }
+            .onAppear { buildGroups(APNEnabler.carrierFiles()) }
         }
     }
 }
