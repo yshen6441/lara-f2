@@ -20,6 +20,7 @@ struct ContentView: View {
     @State private var apnBusy: Bool = false
     @State private var apnStatus: String = ""
     @State private var apnUidPrepared: Bool = false
+    @State private var showAPNEditor: Bool = false
     
     init() {
         globallogger.capture()
@@ -53,6 +54,14 @@ struct ContentView: View {
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
+            }
+            .sheet(isPresented: $showAPNEditor) {
+                APNEditorView(onApply: { apn, user, pass, attach in
+                    self.showAPNEditor = false
+                    self.startAPNCustom(apn: apn, username: user, password: pass, includeAttach: attach)
+                }, onClose: {
+                    self.showAPNEditor = false
+                })
             }
         }
         .onAppear {
@@ -398,6 +407,12 @@ struct ContentView: View {
             }
             .disabled(apnBusy)
             Button {
+                showAPNEditor = true
+            } label: {
+                Text("查看/修改当前 APN")
+            }
+            .disabled(apnBusy)
+            Button {
                 rebootSystemDevice()
             } label: {
                 Text("重启系统").foregroundColor(.red)
@@ -417,6 +432,14 @@ struct ContentView: View {
     }
 
     private func startAPN(ctwap: Bool) {
+        startAPNConfig(ctwap ? APNEnabler.ctwapConfig : nil)
+    }
+
+    private func startAPNCustom(apn: String, username: String, password: String, includeAttach: Bool) {
+        startAPNConfig(APNEnabler.APNConfig(apn: apn, username: username, password: password, includeAttach: includeAttach))
+    }
+
+    private func startAPNConfig(_ config: APNEnabler.APNConfig?) {
         guard !apnBusy else { return }
         apnBusy = true
         apnStatus = "准备中..."
@@ -425,7 +448,7 @@ struct ContentView: View {
                 self.mgr.lara_overwritefile(target: path, data: data)
             }
             DispatchQueue.global(qos: .userInitiated).async {
-                let n = APNEnabler.enable(ctwap: ctwap, write: write) { line in
+                let n = APNEnabler.enable(config: config, write: write) { line in
                     self.mgr.logmsg(line)
                 }
                 DispatchQueue.main.async {
@@ -612,7 +635,15 @@ private enum APNEnabler {
         return (v0 >> 32) == 0 && (v0 & 0xffffffff) != 0
     }
 
-    static func enable(ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Int {
+    struct APNConfig {
+        let apn: String
+        let username: String
+        let password: String
+        let includeAttach: Bool
+    }
+    static let ctwapConfig = APNConfig(apn: "ctwap", username: "ctwap@mycdma.cn", password: "vnet.mobi", includeAttach: true)
+
+    static func enable(config: APNConfig?, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Int {
         var targets = fixedPaths
         if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
             for n in names where n.hasSuffix(".plist") {
@@ -621,10 +652,46 @@ private enum APNEnabler {
         }
         var patched = 0
         for path in targets {
-            if patch(path: path, ctwap: ctwap, write: write, log: log) { patched += 1 }
+            if patch(path: path, config: config, write: write, log: log) { patched += 1 }
         }
         log("APN enabler done: patched=\(patched)")
         return patched
+    }
+
+    static func currentAPNSummary() -> String {
+        var lines: [String] = []
+        var targets = fixedPaths
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
+            for n in names where n.hasSuffix(".plist") { targets.append(overlayDir + "/" + n) }
+        }
+        for path in targets {
+            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
+                  let dict = parseDict(data) else { continue }
+            let name = URL(fileURLWithPath: path).lastPathComponent
+            var items: [String] = []
+            if let apns = dict["apns"] as? NSArray {
+                for item in apns {
+                    guard let d = item as? NSDictionary else { continue }
+                    if let cfg = d["configuration"] as? NSArray {
+                        for c in cfg {
+                            guard let cd = c as? NSDictionary, let a = cd["apn"] as? String else { continue }
+                            let u = cd["username"] as? String ?? ""
+                            let tm = (cd["type-mask"] as? NSNumber)?.uint64Value ?? 0
+                            items.append("\(a) [\(u)] mask=0x\(String(tm, radix: 16))")
+                        }
+                    } else if let a = d["apn"] as? String {
+                        items.append(a)
+                    }
+                }
+            }
+            var attach = "-"
+            if let att = dict["AttachAPN"] as? NSDictionary,
+               let a3 = att["3GPP"] as? NSDictionary,
+               let ap = a3["apn"] as? String { attach = ap }
+            let body = items.isEmpty ? "无 apns" : items.joined(separator: ", ")
+            lines.append("\(name)\n  \(body)\n  attach: \(attach)")
+        }
+        return lines.isEmpty ? "未找到 carrier plist" : lines.joined(separator: "\n")
     }
 
     private static func parseDict(_ data: Data) -> NSMutableDictionary? {
@@ -633,21 +700,19 @@ private enum APNEnabler {
         return obj as? NSMutableDictionary
     }
 
-    private static func applyCtwapAll(_ dict: NSMutableDictionary, log: (String) -> Void) {
+    private static func applyApnAll(_ dict: NSMutableDictionary, apn: String, username: String, password: String, includeAttach: Bool, log: (String) -> Void) {
         var changed = 0
-        func setCtwap(_ entry: NSMutableDictionary) {
-            entry["apn"] = "ctwap"
-            entry["username"] = "ctwap@mycdma.cn"
-            entry["password"] = "vnet.mobi"
+        func setApn(_ entry: NSMutableDictionary) {
+            entry["apn"] = apn
+            entry["username"] = username
+            entry["password"] = password
         }
         func isDataEntry(_ entry: NSMutableDictionary) -> Bool {
             guard let tm = entry["type-mask"] as? NSNumber else { return false }
             let mask = tm.uint64Value
-            // Skip IMS (bit17), emergency (bit18), xcap (bit20)
             if (mask & (UInt64(1) << 17)) != 0 ||
                (mask & (UInt64(1) << 18)) != 0 ||
                (mask & (UInt64(1) << 20)) != 0 { return false }
-            // default (bit0), mms (bit2), dun/hotspot (bit4)
             return (mask & (UInt64(1) << 0)) != 0 ||
                    (mask & (UInt64(1) << 2)) != 0 ||
                    (mask & (UInt64(1) << 4)) != 0
@@ -658,43 +723,43 @@ private enum APNEnabler {
                 if let configs = itemDict["configuration"] as? NSArray {
                     for c in configs {
                         guard let cd = c as? NSMutableDictionary, isDataEntry(cd) else { continue }
-                        setCtwap(cd)
+                        setApn(cd)
                         changed += 1
                     }
                 } else if isDataEntry(itemDict) {
-                    setCtwap(itemDict)
+                    setApn(itemDict)
                     changed += 1
                 }
             }
         }
-        // AttachAPN: the LTE/5G attach PDN must also be ctwap, otherwise the
-        // default bearer stays on CTNET.
-        if let attach = dict["AttachAPN"] as? NSMutableDictionary {
-            for key in ["3GPP", "3GPP2"] {
-                if let d = attach[key] as? NSMutableDictionary {
-                    setCtwap(d)
-                    changed += 1
-                } else {
+        if includeAttach {
+            if let attach = dict["AttachAPN"] as? NSMutableDictionary {
+                for key in ["3GPP", "3GPP2"] {
+                    if let d = attach[key] as? NSMutableDictionary {
+                        setApn(d)
+                        changed += 1
+                    } else {
+                        let d = NSMutableDictionary()
+                        setApn(d)
+                        attach[key] = d
+                        changed += 1
+                    }
+                }
+            } else {
+                let attach = NSMutableDictionary()
+                for key in ["3GPP", "3GPP2"] {
                     let d = NSMutableDictionary()
-                    setCtwap(d)
+                    setApn(d)
                     attach[key] = d
                     changed += 1
                 }
+                dict["AttachAPN"] = attach
             }
-        } else {
-            let attach = NSMutableDictionary()
-            for key in ["3GPP", "3GPP2"] {
-                let d = NSMutableDictionary()
-                setCtwap(d)
-                attach[key] = d
-                changed += 1
-            }
-            dict["AttachAPN"] = attach
         }
-        log("ctwap-all preset applied to \(changed) entries")
+        log("apn preset \(apn) applied to \(changed) entries")
     }
 
-    private static func patch(path: String, ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
+    private static func patch(path: String, config: APNConfig?, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
         let fm = FileManager.default
         guard fm.fileExists(atPath: path) else { return false }
         guard let attrs = try? fm.attributesOfItem(atPath: path),
@@ -712,7 +777,7 @@ private enum APNEnabler {
                 log("\(name): current plist invalid, using backup orig")
                 _ = od
                 return patchWith(dict: odict, path: path, targetSize: targetSize, name: name,
-                                  ctwap: ctwap, write: write, log: log)
+                                  config: config, write: write, log: log)
             }
             log("not a plist dictionary and no backup: \(name)")
             return false
@@ -724,18 +789,20 @@ private enum APNEnabler {
             }
         }
         return patchWith(dict: dict, path: path, targetSize: targetSize, name: name,
-                         ctwap: ctwap, write: write, log: log)
+                         config: config, write: write, log: log)
     }
 
     private static func patchWith(dict: NSMutableDictionary, path: String, targetSize: Int,
-                                  name: String, ctwap: Bool,
+                                  name: String, config: APNConfig?,
                                   write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
         dict["AllowEDGEEditing"] = true
         dict["AllowAttachAPNEditing"] = true
         dict.removeObject(forKey: "MyAccountURLTitle")
         dict.removeObject(forKey: "MyAccountURL")
         dict.removeObject(forKey: "CarrierBookmarks")
-        if ctwap { applyCtwapAll(dict, log: log) }
+        if let c = config {
+            applyApnAll(dict, apn: c.apn, username: c.username, password: c.password, includeAttach: c.includeAttach, log: log)
+        }
         guard var out = try? PropertyListSerialization.data(
             fromPropertyList: dict, format: .binary, options: 0) else {
             log("serialize failed \(name)")
@@ -837,5 +904,57 @@ private enum APNEnabler {
         writeBE(&trailer, 24, offTableOff + UInt64(objSize), 8)
         out.append(contentsOf: trailer)
         return out.count == target ? out : nil
+    }
+}
+
+
+private struct APNEditorView: View {
+    let onApply: (String, String, String, Bool) -> Void
+    let onClose: () -> Void
+    @State private var apn: String = ""
+    @State private var username: String = ""
+    @State private var password: String = ""
+    @State private var includeAttach: Bool = true
+    @State private var summary: String = "读取中..."
+
+    var body: some View {
+        NavigationView {
+            Form {
+                Section(header: Text("当前 APN 设置")) {
+                    ScrollView {
+                        Text(summary)
+                            .font(.system(size: 11, design: .monospaced))
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .textSelection(.enabled)
+                    }
+                    .frame(maxHeight: 240)
+                }
+                Section(header: Text("自定义修改 APN")) {
+                    TextField("APN", text: $apn)
+                        .autocapitalization(.none)
+                    TextField("用户名", text: $username)
+                        .autocapitalization(.none)
+                    TextField("密码", text: $password)
+                        .autocapitalization(.none)
+                    Toggle("同时改写 AttachAPN (3GPP/3GPP2)", isOn: $includeAttach)
+                }
+                Section {
+                    Button("应用 APN 修改") {
+                        onApply(apn, username, password, includeAttach)
+                    }
+                    .disabled(apn.isEmpty)
+                }
+            }
+            .navigationTitle("APN 设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { onClose() }
+                }
+            }
+            .onAppear {
+                summary = APNEnabler.currentAPNSummary()
+            }
+        }
     }
 }
