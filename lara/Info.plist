@@ -9,7 +9,7 @@
 		<string>zh-Hant</string>
 	</array>
 	<key>CFBundleDisplayName</key>
-	<string>lara-f2</string>
+	<string>APN Enabler</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

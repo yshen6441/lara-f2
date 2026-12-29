@@ -30,32 +30,11 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             List {
-                AlertsSection
                 KRWSection
-                RCSection
-                ActionsSection
                 APNSection
-                DebugSection
                 InlineLogsView()
             }
-            .navigationTitle("lara")
-            .toolbar {
-                if selectedlogsdisplaymode == .toolbar {
-                    Button(action: {
-                        mgr.showLogs.toggle()
-                    }) {
-                        Image(systemName: "terminal")
-                    }
-                }
-                Button(action: {
-                    showSettings.toggle()
-                }) {
-                    Image(systemName: "gear")
-                }
-            }
-            .sheet(isPresented: $showSettings) {
-                SettingsView()
-            }
+            .navigationTitle("APN Enabler")
             .sheet(isPresented: $showAPNEditor) {
                 APNEditorView(onApply: { apn, user, pass, attach in
                     self.showAPNEditor = false
@@ -532,7 +511,7 @@ private struct InlineLogsView: View {
     @AppStorage("loggerNoBS") private var loggernobs: Bool = true
 
     var body: some View {
-        if selectedlogsdisplaymode == .content {
+        if true {
             Section {
                 ScrollView {
                     if loggernobs {
