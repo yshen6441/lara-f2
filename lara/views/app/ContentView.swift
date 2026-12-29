@@ -8,6 +8,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import Darwin
+import CoreTelephony
 
 struct ContentView: View {
     @EnvironmentObject private var mgr: laramgr
@@ -617,13 +618,20 @@ private enum APNEnabler {
 
     static func prepareRebootPrivilege(log: (String) -> Void) -> Bool {
         let proc = ds_get_our_proc()
-        guard proc != 0 else { log("reboot: no proc"); return false }
-        let procRo = ds_kread64(proc + UInt64(off_proc_p_proc_ro))
-        let ucred = ds_kread64(procRo + UInt64(off_proc_ro_p_ucred))
+        let procRo = proc != 0 ? ds_kread64(proc + UInt64(off_proc_p_proc_ro)) : 0
+        let computed = procRo != 0 ? ds_kread64(procRo + UInt64(off_proc_ro_p_ucred)) : 0
+        let fromCtx = ds_get_our_ucred()
+        log("reboot: proc=0x\(String(proc, radix: 16)) procRo=0x\(String(procRo, radix: 16)) ucred=0x\(String(computed, radix: 16)) ctxUcred=0x\(String(fromCtx, radix: 16))")
+        let ucred = fromCtx != 0 ? fromCtx : computed
+        guard ucred != 0 else { log("reboot: no ucred"); return false }
         let q0 = ds_kread64(ucred)
         let q1 = ds_kread64(ucred + 8)
-        guard (q0 >> 32) == 501, (q1 & 0xffffffff) == 501 else {
-            log("reboot: ucred pattern mismatch q0=\(String(q0, radix: 16)) q1=\(String(q1, radix: 16))")
+        let q2 = ds_kread64(ucred + 0x10)
+        log("reboot: q0=0x\(String(q0, radix: 16)) q1=0x\(String(q1, radix: 16)) q2=0x\(String(q2, radix: 16))")
+        // struct ucred: cr_ref(u32@0) uid(4) gid(8) ruid(c) rgid(10) svuid(14)
+        // svgid(18) ngroups(1c) ...  uid of a sandboxed app is 501 (0x1f5).
+        if (q0 >> 32) != 501 || (q1 & 0xffffffff) != 501 {
+            log("reboot: ucred pattern mismatch")
             return false
         }
         for off in stride(from: 4, through: 0x18, by: 4) {
@@ -631,8 +639,47 @@ private enum APNEnabler {
         }
         let v0 = ds_kread64(ucred)
         let v1 = ds_kread64(ucred + 8)
-        log("reboot: uid cleared q0=\(String(v0, radix: 16)) q1=\(String(v1, radix: 16))")
+        log("reboot: uid cleared q0=0x\(String(v0, radix: 16)) q1=0x\(String(v1, radix: 16))")
         return (v0 >> 32) == 0 && (v0 & 0xffffffff) != 0
+    }
+
+    struct CarrierSuggestion {
+        let text: String
+        let apn: String
+        let username: String
+        let password: String
+    }
+
+    static func detectCarrier() -> CarrierSuggestion {
+        var detected: [String] = []
+        var result = CarrierSuggestion(text: "未检测到运营商", apn: "", username: "", password: "")
+        var apn = ""
+        var user = ""
+        var pass = ""
+        let info = CTTelephonyNetworkInfo()
+        if let providers = info.serviceSubscriberCellularProviders {
+            for (_, c) in providers {
+                let name = c.carrierName ?? ""
+                let mcc = c.mobileCountryCode ?? ""
+                let mnc = c.mobileNetworkCode ?? ""
+                if name.isEmpty && mcc.isEmpty { continue }
+                detected.append("\(name) \(mcc)\(mnc)")
+                if apn.isEmpty {
+                    if name.contains("电信") || mcc == "460" && ["03", "05", "11", "12"].contains(mnc) {
+                        apn = "ctnet"; user = "ctnet@mycdma.cn"; pass = "vnet.mobi"
+                    } else if name.contains("移动") || mcc == "460" && ["00", "02", "04", "07", "08"].contains(mnc) {
+                        apn = "cmnet"
+                    } else if name.contains("联通") || mcc == "460" && ["01", "06", "09"].contains(mnc) {
+                        apn = "3gnet"
+                    }
+                }
+            }
+        }
+        if detected.isEmpty { return result }
+        var s = "检测到: " + detected.joined(separator: " / ")
+        if !apn.isEmpty { s += "\n推荐 APN: \(apn) 用户: \(user) 密码: \(pass)" }
+        result = CarrierSuggestion(text: s, apn: apn, username: user, password: pass)
+        return result
     }
 
     struct APNConfig {
@@ -916,10 +963,16 @@ private struct APNEditorView: View {
     @State private var password: String = ""
     @State private var includeAttach: Bool = true
     @State private var summary: String = "读取中..."
+    @State private var carrierText: String = "检测中..."
 
     var body: some View {
         NavigationView {
             Form {
+                Section(header: Text("运营商检测")) {
+                    Text(carrierText)
+                        .font(.caption)
+                        .textSelection(.enabled)
+                }
                 Section(header: Text("当前 APN 设置")) {
                     ScrollView {
                         Text(summary)
@@ -954,6 +1007,13 @@ private struct APNEditorView: View {
             }
             .onAppear {
                 summary = APNEnabler.currentAPNSummary()
+                let det = APNEnabler.detectCarrier()
+                carrierText = det.text
+                if apn.isEmpty {
+                    apn = det.apn
+                    username = det.username
+                    password = det.password
+                }
             }
         }
     }
