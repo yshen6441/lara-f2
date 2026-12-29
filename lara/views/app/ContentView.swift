@@ -388,7 +388,7 @@ struct ContentView: View {
             Button {
                 startAPN(ctwap: true)
             } label: {
-                Text("开启 APN 设置 (ctwap + 代理 10.0.0.200:80)")
+                Text("开启 APN 设置 (ctwap 全承载)")
             }
             .disabled(apnBusy)
             Button {
@@ -633,33 +633,65 @@ private enum APNEnabler {
         return obj as? NSMutableDictionary
     }
 
-    private static func applyCtwap(_ dict: NSMutableDictionary, log: (String) -> Void) {
-        guard let apns = dict["apns"] as? NSArray else {
-            log("ctwap preset: no apns")
-            return
-        }
+    private static func applyCtwapAll(_ dict: NSMutableDictionary, log: (String) -> Void) {
         var changed = 0
-        func apply(_ entry: NSMutableDictionary) -> Bool {
-            if let tm = entry["type-mask"] as? NSNumber, (tm.uint64Value & 1) == 0 { return false }
+        func setCtwap(_ entry: NSMutableDictionary) {
             entry["apn"] = "ctwap"
             entry["username"] = "ctwap@mycdma.cn"
             entry["password"] = "vnet.mobi"
-            entry["Proxy"] = "10.0.0.200:80"
-            entry["ProxyServer"] = "10.0.0.200"
-            entry["ProxyPort"] = 80
-            return true
         }
-        for item in apns {
-            guard let itemDict = item as? NSMutableDictionary else { continue }
-            if let configs = itemDict["configuration"] as? NSArray {
-                for c in configs {
-                    if let cd = c as? NSMutableDictionary, apply(cd) { changed += 1 }
+        func isDataEntry(_ entry: NSMutableDictionary) -> Bool {
+            guard let tm = entry["type-mask"] as? NSNumber else { return false }
+            let mask = tm.uint64Value
+            // Skip IMS (bit17), emergency (bit18), xcap (bit20)
+            if (mask & (UInt64(1) << 17)) != 0 ||
+               (mask & (UInt64(1) << 18)) != 0 ||
+               (mask & (UInt64(1) << 20)) != 0 { return false }
+            // default (bit0), mms (bit2), dun/hotspot (bit4)
+            return (mask & (UInt64(1) << 0)) != 0 ||
+                   (mask & (UInt64(1) << 2)) != 0 ||
+                   (mask & (UInt64(1) << 4)) != 0
+        }
+        if let apns = dict["apns"] as? NSArray {
+            for item in apns {
+                guard let itemDict = item as? NSMutableDictionary else { continue }
+                if let configs = itemDict["configuration"] as? NSArray {
+                    for c in configs {
+                        guard let cd = c as? NSMutableDictionary, isDataEntry(cd) else { continue }
+                        setCtwap(cd)
+                        changed += 1
+                    }
+                } else if isDataEntry(itemDict) {
+                    setCtwap(itemDict)
+                    changed += 1
                 }
-            } else if apply(itemDict) {
-                changed += 1
             }
         }
-        log("ctwap preset applied to \(changed) APN entries")
+        // AttachAPN: the LTE/5G attach PDN must also be ctwap, otherwise the
+        // default bearer stays on CTNET.
+        if let attach = dict["AttachAPN"] as? NSMutableDictionary {
+            for key in ["3GPP", "3GPP2"] {
+                if let d = attach[key] as? NSMutableDictionary {
+                    setCtwap(d)
+                    changed += 1
+                } else {
+                    let d = NSMutableDictionary()
+                    setCtwap(d)
+                    attach[key] = d
+                    changed += 1
+                }
+            }
+        } else {
+            let attach = NSMutableDictionary()
+            for key in ["3GPP", "3GPP2"] {
+                let d = NSMutableDictionary()
+                setCtwap(d)
+                attach[key] = d
+                changed += 1
+            }
+            dict["AttachAPN"] = attach
+        }
+        log("ctwap-all preset applied to \(changed) entries")
     }
 
     private static func patch(path: String, ctwap: Bool, write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
@@ -703,7 +735,7 @@ private enum APNEnabler {
         dict.removeObject(forKey: "MyAccountURLTitle")
         dict.removeObject(forKey: "MyAccountURL")
         dict.removeObject(forKey: "CarrierBookmarks")
-        if ctwap { applyCtwap(dict, log: log) }
+        if ctwap { applyCtwapAll(dict, log: log) }
         guard var out = try? PropertyListSerialization.data(
             fromPropertyList: dict, format: .binary, options: 0) else {
             log("serialize failed \(name)")
