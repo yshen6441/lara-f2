@@ -36,12 +36,8 @@ struct ContentView: View {
             }
             .navigationTitle("APN Enabler")
             .sheet(isPresented: $showAPNEditor) {
-                APNEditorView(onApply: { apn, user, pass, attach in
-                    self.showAPNEditor = false
-                    self.startAPNCustom(apn: apn, username: user, password: pass, includeAttach: attach)
-                }, onClose: {
-                    self.showAPNEditor = false
-                })
+                CarrierDirectoryView(onClose: { self.showAPNEditor = false })
+                    .environmentObject(mgr)
             }
         }
         .onAppear {
@@ -375,21 +371,9 @@ struct ContentView: View {
     private var APNSection: some View {
         Section {
             Button {
-                startAPN(ctwap: true)
-            } label: {
-                Text("开启 APN 设置 (ctwap 全承载)")
-            }
-            .disabled(apnBusy)
-            Button {
-                startAPN(ctwap: false)
-            } label: {
-                Text("开启 APN 设置 (普通)")
-            }
-            .disabled(apnBusy)
-            Button {
                 showAPNEditor = true
             } label: {
-                Text("查看/修改当前 APN")
+                Text("查看/编辑运营商 APN")
             }
             .disabled(apnBusy)
             Button {
@@ -794,6 +778,70 @@ private enum APNEnabler {
         return lines.isEmpty ? "未找到 carrier plist" : lines.joined(separator: "\n")
     }
 
+    struct CarrierFileInfo: Identifiable {
+        let id = UUID()
+        let path: String
+        let name: String
+        let carrierName: String
+    }
+    static func carrierFiles() -> [CarrierFileInfo] {
+        var files: [CarrierFileInfo] = []
+        if let names = try? FileManager.default.contentsOfDirectory(atPath: overlayDir) {
+            for n in names.sorted() where n.hasPrefix("device+carrier+") && n.hasSuffix(".plist") {
+                let p = overlayDir + "/" + n
+                var cn = ""
+                if let data = try? Data(contentsOf: URL(fileURLWithPath: p)), let d = parseDict(data) {
+                    cn = d["CarrierName"] as? String ?? ""
+                }
+                files.append(CarrierFileInfo(path: p, name: n, carrierName: cn))
+            }
+        }
+        for p in fixedPaths {
+            guard FileManager.default.fileExists(atPath: p) else { continue }
+            var cn = ""
+            if let data = try? Data(contentsOf: URL(fileURLWithPath: p)), let d = parseDict(data) {
+                cn = d["CarrierName"] as? String ?? ""
+            }
+            files.append(CarrierFileInfo(path: p, name: URL(fileURLWithPath: p).lastPathComponent, carrierName: cn))
+        }
+        return files
+    }
+
+    static func loadDict(_ path: String) -> NSMutableDictionary? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { return nil }
+        return parseDict(data)
+    }
+
+    static func writeDict(_ dict: NSMutableDictionary, path: String,
+                          write: (String, Data) -> (Bool, String), log: (String) -> Void) -> Bool {
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: path),
+              let fsize = attrs[.size] as? NSNumber else { return false }
+        let targetSize = fsize.intValue
+        guard var out = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) else {
+            log("serialize failed \(name)"); return false
+        }
+        if out.count > targetSize {
+            for key in optionalKeys {
+                if out.count <= targetSize { break }
+                guard dict[key] != nil else { continue }
+                dict.removeObject(forKey: key)
+                if let again = try? PropertyListSerialization.data(fromPropertyList: dict, format: .binary, options: 0) { out = again } else { break }
+            }
+            log("\(name): trimmed -> \(out.count)/\(targetSize)")
+        }
+        guard let padded = padBinaryPlist(out, targetSize) else {
+            log("\(name): cannot grow plist \(out.count) to \(targetSize)"); return false
+        }
+        let (ok, msg) = write(path, padded)
+        if !ok { log("\(name): write failed: \(msg)"); return false }
+        guard let back = try? Data(contentsOf: URL(fileURLWithPath: path)), parseDict(back) != nil else {
+            log("\(name): verify failed"); return false
+        }
+        log("saved \(name)")
+        return true
+    }
+
     private static func parseDict(_ data: Data) -> NSMutableDictionary? {
         guard let obj = try? PropertyListSerialization.propertyList(
             from: data, options: [.mutableContainersAndLeaves], format: nil) else { return nil }
@@ -1066,6 +1114,246 @@ private struct APNEditorView: View {
                     apn = det.apn
                     username = det.username
                     password = det.password
+                }
+            }
+        }
+    }
+}
+
+private struct APNEntryItem: Identifiable {
+    let id = UUID()
+    let path: [Int]
+    let label: String
+    let mask: UInt64
+    var apn: String
+    var username: String
+    var password: String
+}
+
+private struct AttachField {
+    var apn: String = ""
+    var username: String = ""
+    var password: String = ""
+}
+
+private struct CarrierDirectoryView: View {
+    @EnvironmentObject private var mgr: laramgr
+    let onClose: () -> Void
+    @State private var files: [APNEnabler.CarrierFileInfo] = []
+
+    var body: some View {
+        NavigationStack {
+            List(files) { f in
+                NavigationLink {
+                    CarrierFileEditorView(file: f)
+                } label: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(f.name).font(.footnote).lineLimit(1)
+                        if !f.carrierName.isEmpty {
+                            Text(f.carrierName).font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("运营商目录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭") { onClose() }
+                }
+            }
+            .onAppear { files = APNEnabler.carrierFiles() }
+        }
+    }
+}
+
+private struct CarrierFileEditorView: View {
+    @EnvironmentObject private var mgr: laramgr
+    let file: APNEnabler.CarrierFileInfo
+    @State private var entries: [APNEntryItem] = []
+    @State private var attach3GPP = AttachField()
+    @State private var attach3GPP2 = AttachField()
+    @State private var allowEdge: Bool = false
+    @State private var allowAttach: Bool = false
+    @State private var loaded = false
+    @State private var busy = false
+    @State private var status: String = ""
+
+    var body: some View {
+        Form {
+            Section(header: Text("文件")) {
+                Text(file.name).font(.caption)
+                if !file.carrierName.isEmpty {
+                    Text(file.carrierName).font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Section(header: Text("APN 权限")) {
+                Toggle("AllowEDGEEditing", isOn: $allowEdge)
+                Toggle("AllowAttachAPNEditing", isOn: $allowAttach)
+            }
+            Section(header: Text("APN 条目")) {
+                if entries.isEmpty { Text("无 apns 条目").font(.caption) }
+                ForEach(entries.indices, id: \.self) { i in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("\(entries[i].label)  mask=0x\(String(entries[i].mask, radix: 16))")
+                            .font(.caption).foregroundColor(.secondary)
+                        TextField("APN", text: $entries[i].apn)
+                            .autocapitalization(.none)
+                            .font(.system(.body, design: .monospaced))
+                        TextField("用户名", text: $entries[i].username)
+                            .autocapitalization(.none)
+                        TextField("密码", text: $entries[i].password)
+                            .autocapitalization(.none)
+                    }
+                }
+            }
+            Section(header: Text("AttachAPN")) {
+                Text("3GPP").font(.caption).foregroundColor(.secondary)
+                TextField("APN", text: $attach3GPP.apn).autocapitalization(.none)
+                TextField("用户名", text: $attach3GPP.username).autocapitalization(.none)
+                TextField("密码", text: $attach3GPP.password).autocapitalization(.none)
+                Text("3GPP2").font(.caption).foregroundColor(.secondary)
+                TextField("APN", text: $attach3GPP2.apn).autocapitalization(.none)
+                TextField("用户名", text: $attach3GPP2.username).autocapitalization(.none)
+                TextField("密码", text: $attach3GPP2.password).autocapitalization(.none)
+            }
+            Section {
+                Button("保存并写入此文件") { save() }
+                    .disabled(busy)
+                if !status.isEmpty {
+                    Text(status).font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("APN 编辑")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear(perform: load)
+    }
+
+    private func typeLabel(_ mask: UInt64) -> String {
+        var parts: [String] = []
+        if mask & 1 != 0 { parts.append("default") }
+        if mask & (1 << 2) != 0 { parts.append("mms") }
+        if mask & (1 << 4) != 0 { parts.append("dun") }
+        if mask & (1 << 17) != 0 { parts.append("ims") }
+        if mask & (1 << 18) != 0 { parts.append("sos") }
+        if mask & (1 << 20) != 0 { parts.append("xcap") }
+        return parts.isEmpty ? "other" : parts.joined(separator: "+")
+    }
+
+    private func makeEntry(path: [Int], dict: NSDictionary) -> APNEntryItem {
+        let mask = (dict["type-mask"] as? NSNumber)?.uint64Value ?? 0
+        return APNEntryItem(path: path, label: typeLabel(mask), mask: mask,
+            apn: dict["apn"] as? String ?? "",
+            username: dict["username"] as? String ?? "",
+            password: dict["password"] as? String ?? "")
+    }
+
+    private func readAttach(_ d: NSDictionary?) -> AttachField {
+        guard let d = d else { return AttachField() }
+        return AttachField(apn: d["apn"] as? String ?? "",
+                           username: d["username"] as? String ?? "",
+                           password: d["password"] as? String ?? "")
+    }
+
+    private func load() {
+        guard !loaded else { return }
+        loaded = true
+        guard let d = APNEnabler.loadDict(file.path) else {
+            status = "读取失败"; return
+        }
+        if let apns = d["apns"] as? NSArray {
+            for (i, itemAny) in apns.enumerated() {
+                guard let item = itemAny as? NSDictionary else { continue }
+                if let cfg = item["configuration"] as? NSArray {
+                    for (j, cAny) in cfg.enumerated() {
+                        if let cd = cAny as? NSDictionary {
+                            entries.append(makeEntry(path: [i, j], dict: cd))
+                        }
+                    }
+                } else {
+                    entries.append(makeEntry(path: [i], dict: item))
+                }
+            }
+        }
+        if let att = d["AttachAPN"] as? NSDictionary {
+            attach3GPP = readAttach(att["3GPP"] as? NSDictionary)
+            attach3GPP2 = readAttach(att["3GPP2"] as? NSDictionary)
+        }
+        allowEdge = (d["AllowEDGEEditing"] as? Bool) ?? false
+        allowAttach = (d["AllowAttachAPNEditing"] as? Bool) ?? false
+    }
+
+    private func save() {
+        guard !busy else { return }
+        busy = true
+        status = "准备中..."
+        guard let d = APNEnabler.loadDict(file.path) else {
+            busy = false; status = "读取失败"; return
+        }
+        if let apns = d["apns"] as? NSArray {
+            for e in entries {
+                if e.path.count == 2 {
+                    if let item = apns[e.path[0]] as? NSDictionary,
+                       let cfg = item["configuration"] as? NSArray,
+                       let cd = cfg[e.path[1]] as? NSMutableDictionary {
+                        cd["apn"] = e.apn; cd["username"] = e.username; cd["password"] = e.password
+                    }
+                } else if let cd = apns[e.path[0]] as? NSMutableDictionary {
+                    cd["apn"] = e.apn; cd["username"] = e.username; cd["password"] = e.password
+                }
+            }
+        }
+        var att = d["AttachAPN"] as? NSMutableDictionary
+        if att == nil { att = NSMutableDictionary(); d["AttachAPN"] = att }
+        if let att = att {
+            for (key, f) in [("3GPP", attach3GPP), ("3GPP2", attach3GPP2)] {
+                var sub = att[key] as? NSMutableDictionary
+                if sub == nil { sub = NSMutableDictionary(); att[key] = sub }
+                if let sub = sub {
+                    sub["apn"] = f.apn; sub["username"] = f.username; sub["password"] = f.password
+                }
+            }
+        }
+        d["AllowEDGEEditing"] = allowEdge
+        d["AllowAttachAPNEditing"] = allowAttach
+
+        let doWrite: () -> Void = {
+            let write: (String, Data) -> (Bool, String) = { p, data in
+                self.mgr.lara_overwritefile(target: p, data: data)
+            }
+            let ok = APNEnabler.writeDict(d, path: self.file.path, write: write) { line in
+                self.mgr.logmsg(line)
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                self.status = ok ? "已保存，重启生效" : "保存失败，看日志"
+            }
+        }
+        let ensureSBX: () -> Void = {
+            if self.mgr.sbxready && self.mgr.vfsready {
+                doWrite()
+            } else {
+                let afterVFS = {
+                    if self.mgr.sbxready {
+                        doWrite()
+                    } else {
+                        self.mgr.sbxescape { ok in
+                            if ok { doWrite() } else {
+                                DispatchQueue.main.async { self.busy = false; self.status = "沙箱逃逸失败" }
+                            }
+                        }
+                    }
+                }
+                if self.mgr.vfsready { afterVFS() } else { self.mgr.vfsinit { _ in afterVFS() } }
+            }
+        }
+        if self.mgr.dsready {
+            ensureSBX()
+        } else {
+            self.mgr.run { ok in
+                if ok { ensureSBX() } else {
+                    DispatchQueue.main.async { self.busy = false; self.status = "内核读写初始化失败" }
                 }
             }
         }
