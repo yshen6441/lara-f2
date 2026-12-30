@@ -513,14 +513,16 @@ final class laramgr: ObservableObject {
         typealias OpenFn = @convention(c) (UInt32, UInt32, UInt32, UnsafeMutablePointer<UInt32>) -> Int32
         typealias ScalarFn = @convention(c) (UInt32, UInt32, UnsafePointer<UInt64>?, UInt32, UnsafeMutablePointer<UInt64>?, UnsafeMutablePointer<UInt32>?) -> Int32
         typealias CloseFn = @convention(c) (UInt32) -> Int32
+        typealias MethodFn = @convention(c) (UInt32, UInt32, UnsafePointer<UInt64>?, UInt32, UnsafeRawPointer?, Int, UnsafeMutablePointer<UInt64>?, UnsafeMutablePointer<UInt32>?, UnsafeMutableRawPointer?, UnsafeMutablePointer<Int>?) -> Int32
         guard let sM = dlsym(h, "IOServiceMatching"), let sG = dlsym(h, "IOServiceGetMatchingService"),
               let sO = dlsym(h, "IOServiceOpen"), let sS = dlsym(h, "IOConnectCallScalarMethod"),
-              let sC = dlsym(h, "IOServiceClose") else { self.logmsg("[SPTMDIAG] gpuprobe dlsym fail"); return }
+              let sC = dlsym(h, "IOServiceClose"), let sMe = dlsym(h, "IOConnectCallMethod") else { self.logmsg("[SPTMDIAG] gpuprobe dlsym fail"); return }
         let match = unsafeBitCast(sM, to: MatchFn.self)
         let get = unsafeBitCast(sG, to: GetFn.self)
         let open = unsafeBitCast(sO, to: OpenFn.self)
         let scalar = unsafeBitCast(sS, to: ScalarFn.self)
         let close = unsafeBitCast(sC, to: CloseFn.self)
+        let method = unsafeBitCast(sMe, to: MethodFn.self)
         for name in ["IOGPUDevice", "AGXAcceleratorG13P", "AGXAcceleratorG13"] {
             guard let d = name.withCString({ match($0) }) else { continue }
             let svc = get(0, d)
@@ -529,15 +531,38 @@ final class laramgr: ObservableObject {
             let kr = open(svc, mach_task_self_, 1, &conn)
             self.logmsg("[SPTMDIAG] gpuprobe \(name): svc=\(svc) open_kr=\(kr) conn=\(conn)")
             if kr == 0 && conn != 0 {
-                let inVals: [UInt64] = [0, 0, 0, 0, 0, 0, 0, 0]
-                for sel in 0..<41 {
-                    var out = [UInt64](repeating: 0, count: 16)
-                    var outCnt: UInt32 = 16
-                    let r = scalar(conn, UInt32(sel), inVals, 8, &out, &outCnt)
-                    let ru = UInt32(bitPattern: r)
-                    if r == 0 || outCnt > 0 || (ru & 0xffff0000) != 0xe0000000 {
-                        self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel=%d kr=0x%08x outCnt=%u out0=%llx out1=%llx", sel, r, outCnt, out[0], out[1]))
+                // sel 6: s_new_command_queue — struct in 0x410, struct out 16, no scalars
+                var qin = [UInt8](repeating: 0, count: 0x410)
+                var qout = [UInt8](repeating: 0, count: 16)
+                var qoutSz = 16
+                let r6 = qin.withUnsafeBytes { ip in
+                    qout.withUnsafeMutableBytes { op in
+                        method(conn, 6, nil, 0, ip.baseAddress, 0x410, nil, nil, op.baseAddress, &qoutSz)
                     }
+                }
+                let qid = qout.withUnsafeBytes { $0.load(as: UInt64.self) }
+                self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel6 kr=0x%08x outSz=%d qid=%llu", UInt32(bitPattern: r6), qoutSz, qid))
+                if r6 == 0 {
+                    var sIn7: [UInt64] = [qid]
+                    let r7 = method(conn, 7, &sIn7, 1, nil, 0, nil, nil, nil, nil)
+                    self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel7 kr=0x%08x", UInt32(bitPattern: r7)))
+                }
+                // sel 8: s_new_resource — struct in 0x100 (size u64 at +72), struct out 0x1000
+                var rin = [UInt8](repeating: 0, count: 0x100)
+                rin.withUnsafeMutableBytes { $0.storeBytes(of: UInt64(0x4000), toByteOffset: 72, as: UInt64.self) }
+                var rout = [UInt8](repeating: 0, count: 0x1000)
+                var routSz = 0x1000
+                let r8 = rin.withUnsafeBytes { ip in
+                    rout.withUnsafeMutableBytes { op in
+                        method(conn, 8, nil, 0, ip.baseAddress, 0x100, nil, nil, op.baseAddress, &routSz)
+                    }
+                }
+                let rid = rout.withUnsafeBytes { $0.load(fromByteOffset: 36, as: UInt32.self) }
+                self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel8 kr=0x%08x outSz=%d rid=%u", UInt32(bitPattern: r8), routSz, rid))
+                if r8 == 0 {
+                    var sIn9: [UInt64] = [UInt64(rid)]
+                    let r9 = method(conn, 9, &sIn9, 1, nil, 0, nil, nil, nil, nil)
+                    self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel9 kr=0x%08x", UInt32(bitPattern: r9)))
                 }
             }
             _ = close(svc)
