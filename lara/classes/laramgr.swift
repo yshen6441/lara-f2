@@ -459,8 +459,9 @@ final class laramgr: ObservableObject {
         DispatchQueue.global().asyncAfter(deadline: .now() + 6) {
             let snapGc = self.diagSnap(gbase, 0x800)
             self.diagDiffSnap("ctrl_ioat", gbase, snapG0, snapGc)
+            var snapAc: [UInt64] = []
             if self.diagAgxKobj != 0 && !snapA0.isEmpty {
-                let snapAc = self.diagSnap(self.diagAgxKobj, 0x800)
+                snapAc = self.diagSnap(self.diagAgxKobj, 0x800)
                 self.diagDiffSnap("ctrl_agxobj", self.diagAgxKobj, snapA0, snapAc)
             }
             DispatchQueue.global(qos: .userInitiated).async {
