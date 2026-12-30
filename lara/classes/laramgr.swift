@@ -654,6 +654,39 @@ final class laramgr: ObservableObject {
                         self.dlog("[SPTMDIAG] iokit rchurn done tid=\(tid) n=\(n)")
                     }
                 }
+                // v29: extra AGX connections, 2 qchurn threads each
+                for ci in 0..<3 {
+                    var c2: UInt32 = 0
+                    let kr2 = open(svc, mach_task_self_, 1, &c2)
+                    if kr2 == 0 && c2 != 0 {
+                        self.dlog("[SPTMDIAG] extra conn ci=\(ci) conn=\(c2)")
+                        for tid in 0..<2 {
+                            DispatchQueue.global(qos: .userInitiated).async {
+                                var n = 0
+                                let t0 = Date()
+                                while !ichurnStop.stop && Date().timeIntervalSince(t0) < 30 {
+                                    var qin = [UInt8](repeating: 0, count: 0x410)
+                                    var qout = [UInt8](repeating: 0, count: 16)
+                                    var qsz = 16
+                                    let rq = qin.withUnsafeBytes { ip in
+                                        qout.withUnsafeMutableBytes { op in
+                                            method(c2, 6, nil, 0, ip.baseAddress, 0x410, nil, nil, op.baseAddress, &qsz)
+                                        }
+                                    }
+                                    if rq == 0 {
+                                        let q = qout.withUnsafeBytes { $0.load(as: UInt64.self) }
+                                        var sa: [UInt64] = [q]
+                                        _ = method(c2, 7, &sa, 1, nil, 0, nil, nil, nil, nil)
+                                        n += 1
+                                    } else { usleep(500) }
+                                }
+                                self.dlog("[SPTMDIAG] extra qchurn ci=\(ci) tid=\(tid) n=\(n)")
+                            }
+                        }
+                    } else {
+                        self.dlog("[SPTMDIAG] extra open fail ci=\(ci) kr=\(kr2)")
+                    }
+                }
                 DispatchQueue.global().asyncAfter(deadline: .now() + 31) { ichurnStop.stop = true }
                 self.dlog("[SPTMDIAG] iokit churn armed 30s (3 qthreads + 2 rthreads)")
             }
@@ -703,24 +736,22 @@ final class DiagStop { var stop = false }
                     self.dlog("[SPTMDIAG] Hlock n=\(n) fw=\(fwc) ap=\(apc) rises=\(rises)")
                 }
                 DispatchQueue.global(qos: .utility).async {
-                    let offs: [UInt64] = [0x0, 0x10, 0x18, 0x620, 0x638]
-                    var lastv = [UInt64](repeating: 0, count: offs.count)
-                    var ch = [Int](repeating: 0, count: offs.count)
-                    var started = false
+                    var ns = 0
+                    var nz = 0
+                    var maxst: UInt32 = 0
+                    var hist = [Int](repeating: 0, count: 8)
                     let deadline = Date().addingTimeInterval(36)
                     while Date() < deadline {
-                        var cur = [UInt64](repeating: 0, count: offs.count)
-                        for i in 0..<offs.count { cur[i] = ds_kread64(hp + offs[i]) }
-                        if started { for i in 0..<offs.count where cur[i] != lastv[i] { ch[i] += 1; lastv[i] = cur[i] } }
-                        else { lastv = cur; started = true }
+                        for i in 0..<65 {
+                            let v = UInt32(truncatingIfNeeded: ds_kread64(hp + 0x20 + UInt64(i * 24)))
+                            if v != 0 { nz += 1 }
+                            if v < 8 { hist[Int(v)] += 1 } else { hist[7] += 1 }
+                            if v > maxst { maxst = v }
+                        }
+                        ns += 1
                         usleep(200_000)
                     }
-                    var s = "[SPTMDIAG] Hsample changes:"
-                    for i in 0..<offs.count where ch[i] > 0 { s += String(format: " +%x:%d", offs[i], ch[i]) }
-                    self.dlog(s)
-                    var v = "[SPTMDIAG] Hsample last:"
-                    for i in 0..<offs.count where ch[i] > 0 { v += String(format: " +%x=%llx", offs[i], lastv[i]) }
-                    self.dlog(v)
+                    self.dlog("[SPTMDIAG] Hflush samples=\(ns) nz=\(nz) max=\(maxst) h0=\(hist[0]) h1=\(hist[1]) h2=\(hist[2]) hx=\(hist[7])")
                 }
             }
         }
