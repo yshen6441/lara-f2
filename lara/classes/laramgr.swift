@@ -672,12 +672,15 @@ final class DiagStop { var stop = false }
         let v6a0 = ds_kread64(0xfffffff00ad766a0 + slide)
         let gpuobj = ds_kread64(0xfffffff007c52578 + slide)
         let uat = ds_kread64(0xfffffff0270921b8 + slide)
-        let uat0 = ds_kread64(0xfffffff0270921b8)
-        self.dlog(String(format: "[SPTMDIAG] uat_ptr noslide=0x%016llx slide_ver=0x%016llx", uat0, uat))
-        if uat0 >= 0xffffff0000000000 {
+        // v26: SPTM runtime base = kernbase - 0x20000000 (from panic log SPTM load address);
+        // static H-pointer 0xfffffff0270921b8 is at SPTM image offset 0x8e1b8 (relative to __TEXT 0x27004000).
+        let hptrAddr = self.kernbase - 0x20000000 + 0x8e1b8
+        let uatH = ds_kread64(hptrAddr)
+        self.dlog(String(format: "[SPTMDIAG] Hptr addr=0x%016llx val=0x%016llx slide_ver=0x%016llx", hptrAddr, uatH, uat))
+        if uatH >= 0xffffff0000000000 {
             var hd = "[SPTMDIAG] H:"
-            for off in stride(from: 0, to: 0x40, by: 8) { hd += String(format: " +%x=%llx", off, ds_kread64(uat0 + UInt64(off))) }
-            for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { hd += String(format: " +%x=%llx", off, ds_kread64(uat0 + UInt64(off))) }
+            for off in stride(from: 0, to: 0x40, by: 8) { hd += String(format: " +%x=%llx", off, ds_kread64(uatH + UInt64(off))) }
+            for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { hd += String(format: " +%x=%llx", off, ds_kread64(uatH + UInt64(off))) }
             self.dlog(hd)
         }
         self.dlog("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
