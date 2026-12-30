@@ -553,7 +553,8 @@ final class DiagStop { var stop = false }
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
         DispatchQueue.global(qos: .userInitiated).async {
-            let r = lara_root_gpu_probe("dtdeviceinfod")
+            var r = lara_root_gpu_probe("usermanagerd")
+            if r != 0 { r = lara_root_gpu_probe("apfs_iosd") }
             self.logmsg("[SPTMDIAG] rootgpu ret=\(r)")
         }
         DispatchQueue.global(qos: .userInitiated).async {
