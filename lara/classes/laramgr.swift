@@ -307,6 +307,26 @@ final class laramgr: ObservableObject {
         self.logmsg("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
         self.logmsg(String(format: "[SPTMDIAG] iouat_status=0x%08x (1=on,2=off) iouat_mode=0x%016llx v6a8=0x%016llx v6a0=0x%016llx", st, mode, v6a8, v6a0))
         self.logmsg(String(format: "[SPTMDIAG] gpu_obj=0x%016llx uat_state=0x%016llx", gpuobj, uat))
+        if gpuobj != 0 {
+            var head = "[SPTMDIAG] obj:"
+            for off in stride(from: 0, through: 0x40, by: 8) {
+                head += String(format: " +%x=%llx", off, ds_kread64(gpuobj + UInt64(off)))
+            }
+            self.logmsg(head)
+            var body = "[SPTMDIAG] obj1:"
+            for off in stride(from: 0x1e0, through: 0x320, by: 8) {
+                body += String(format: " +%x=%llx", off, ds_kread64(gpuobj + UInt64(off)))
+            }
+            self.logmsg(body)
+            var watch = "[SPTMDIAG] ptrv:"
+            for off in stride(from: 0x1e0, through: 0x320, by: 8) {
+                let v = ds_kread64(gpuobj + UInt64(off))
+                if v >= 0xffffff0000000000 {
+                    watch += String(format: " %x->%llx", off, ds_kread64(v))
+                }
+            }
+            self.logmsg(watch)
+        }
     }
 
     func cancelRun() {
