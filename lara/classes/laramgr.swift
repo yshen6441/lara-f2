@@ -252,6 +252,7 @@ final class laramgr: ObservableObject {
                     globallogger.log(String(format: "(ds) kernel_base:  0x%llx", self.kernbase))
                     globallogger.log(String(format: "(ds) kernel_slide: 0x%llx", self.kernslide))
                     globallogger.divider()
+                    self.runSPTMDiag()
                     if !self.sceneIsActive {
                         // The carrier was suspended (or refused setup) while
                         // backgrounded; allow the foreground path to restore it.
@@ -294,6 +295,20 @@ final class laramgr: ObservableObject {
         }
     }
     
+    // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
+    func runSPTMDiag() {
+        let slide = self.kernslide
+        let st = ds_kread32(0xfffffff00ad76690 + slide)
+        let mode = ds_kread64(0xfffffff00ad76698 + slide)
+        let v6a8 = ds_kread64(0xfffffff00ad766a8 + slide)
+        let v6a0 = ds_kread64(0xfffffff00ad766a0 + slide)
+        let gpuobj = ds_kread64(0xfffffff007c52578 + slide)
+        let uat = ds_kread64(0xfffffff0270921b8 + slide)
+        self.logmsg("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
+        self.logmsg(String(format: "[SPTMDIAG] iouat_status=0x%08x (1=on,2=off) iouat_mode=0x%016llx v6a8=0x%016llx v6a0=0x%016llx", st, mode, v6a8, v6a0))
+        self.logmsg(String(format: "[SPTMDIAG] gpu_obj=0x%016llx uat_state=0x%016llx", gpuobj, uat))
+    }
+
     func cancelRun() {
         guard dsrunning else { return }
         ds_request_cancel()
