@@ -399,6 +399,43 @@ final class laramgr: ObservableObject {
         }
     }
 
+    func diagIOGPUProbe() {
+        guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY) else { return }
+        typealias MatchFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
+        typealias GetFn = @convention(c) (UInt32, UnsafeRawPointer?) -> UInt32
+        typealias OpenFn = @convention(c) (UInt32, UInt32, UInt32, UnsafeMutablePointer<UInt32>) -> Int32
+        typealias ScalarFn = @convention(c) (UInt32, UInt32, UnsafePointer<UInt64>?, UInt32, UnsafeMutablePointer<UInt64>?, UnsafeMutablePointer<UInt32>?) -> Int32
+        typealias CloseFn = @convention(c) (UInt32) -> Int32
+        guard let sM = dlsym(h, "IOServiceMatching"), let sG = dlsym(h, "IOServiceGetMatchingService"),
+              let sO = dlsym(h, "IOServiceOpen"), let sS = dlsym(h, "IOConnectCallScalarMethod"),
+              let sC = dlsym(h, "IOServiceClose") else { self.logmsg("[SPTMDIAG] gpuprobe dlsym fail"); return }
+        let match = unsafeBitCast(sM, to: MatchFn.self)
+        let get = unsafeBitCast(sG, to: GetFn.self)
+        let open = unsafeBitCast(sO, to: OpenFn.self)
+        let scalar = unsafeBitCast(sS, to: ScalarFn.self)
+        let close = unsafeBitCast(sC, to: CloseFn.self)
+        for name in ["IOGPUDevice", "AGXAcceleratorG13P", "AGXAcceleratorG13"] {
+            guard let d = name.withCString({ match($0) }) else { continue }
+            let svc = get(0, d)
+            if svc == 0 { self.logmsg("[SPTMDIAG] gpuprobe \(name): no service"); continue }
+            var conn: UInt32 = 0
+            let kr = open(svc, mach_task_self_, 0, &conn)
+            self.logmsg("[SPTMDIAG] gpuprobe \(name): svc=\(svc) open_kr=\(kr) conn=\(conn)")
+            if kr == 0 && conn != 0 {
+                let inVals: [UInt64] = [0, 0, 0, 0, 0, 0, 0, 0]
+                for sel in 0..<41 {
+                    var out = [UInt64](repeating: 0, count: 16)
+                    var outCnt: UInt32 = 16
+                    let r = scalar(conn, UInt32(sel), inVals, 8, &out, &outCnt)
+                    if r == 0 || outCnt > 0 || (r & 0xffff0000) != 0xe0000000 {
+                        self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel=%d kr=0x%08x outCnt=%u out0=%llx out1=%llx", sel, r, outCnt, out[0], out[1]))
+                    }
+                }
+            }
+            _ = close(svc)
+        }
+    }
+
     // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
     func runSPTMDiag() {
         let slide = self.kernslide
@@ -422,6 +459,7 @@ final class laramgr: ObservableObject {
         if v6b8 >= 0xffffff0000000000 { self.diagDumpObject("g6b8", v6b8) }
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
+        self.diagIOGPUProbe()
         if gpuobj != 0 {
             var head = "[SPTMDIAG] obj:"
             for off in stride(from: 0, through: 0x40, by: 8) {
