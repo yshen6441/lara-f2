@@ -6,6 +6,7 @@
 //
 
 import Combine
+import Metal
 import Foundation
 import Darwin
 import notify
@@ -399,6 +400,43 @@ final class laramgr: ObservableObject {
         }
     }
 
+    func diagTriggerMetal() {
+        guard let dev = MTLCreateSystemDefaultDevice() else { self.logmsg("[SPTMDIAG] metal no device"); return }
+        self.logmsg("[SPTMDIAG] metal dev=\(dev.name)")
+        let cp = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sptm_race.checkpoint")
+        if FileManager.default.fileExists(atPath: cp.path) { self.logmsg("[SPTMDIAG] previous trigger checkpoint present (possible panic)") }
+        try? "SPTMRACE".write(to: cp, atomically: true, encoding: .utf8)
+        let stop = DiagStop()
+        DispatchQueue.global(qos: .userInitiated).async {
+            var n = 0
+            let t0 = Date()
+            while !stop.stop && Date().timeIntervalSince(t0) < 15 {
+                autoreleasepool { _ = dev.makeCommandQueue() }
+                n += 1
+                usleep(2000)
+            }
+            self.logmsg("[SPTMDIAG] metal churn done n=\(n)")
+        }
+        DispatchQueue.global(qos: .utility).async {
+            guard let q = dev.makeCommandQueue() else { return }
+            var n = 0
+            let t0 = Date()
+            while !stop.stop && Date().timeIntervalSince(t0) < 15 {
+                autoreleasepool {
+                    if let cb = q.makeCommandBuffer() { cb.commit(); cb.waitUntilCompleted() }
+                }
+                n += 1
+                usleep(200000)
+            }
+            self.logmsg("[SPTMDIAG] metal idlewake done n=\(n)")
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
+            stop.stop = true
+            try? FileManager.default.removeItem(at: cp)
+        }
+        self.logmsg("[SPTMDIAG] metal trigger armed 16s")
+    }
+
     func diagIOGPUProbe() {
         guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY) else { return }
         typealias MatchFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
@@ -437,6 +475,8 @@ final class laramgr: ObservableObject {
         }
     }
 
+final class DiagStop { var stop = false }
+
     // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
     func runSPTMDiag() {
         let slide = self.kernslide
@@ -461,6 +501,7 @@ final class laramgr: ObservableObject {
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
         self.diagIOGPUProbe()
+        self.diagTriggerMetal()
         if gpuobj != 0 {
             var head = "[SPTMDIAG] obj:"
             for off in stride(from: 0, through: 0x40, by: 8) {
