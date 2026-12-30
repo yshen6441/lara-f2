@@ -369,6 +369,13 @@ final class laramgr: ObservableObject {
             }
         }
         if svc == 0 { self.logmsg("[SPTMDIAG] agx service none"); return }
+        let tk = ds_krw_task()
+        let kobj = task_get_ipc_port_kobject(tk, svc)
+        self.logmsg(String(format: "[SPTMDIAG] agx task=%llx kobj=%llx", tk, kobj))
+        if kobj != 0 {
+            self.diagDumpObject("agxobj", kobj)
+            self.diagPtrs("agxobj", kobj, 0x800)
+        }
         dumpChildren(svc, "agx")
         var parent: UInt32 = 0
         let kp = "IOService".withCString { parentFn(svc, $0, &parent) }
@@ -382,6 +389,15 @@ final class laramgr: ObservableObject {
         _ = rel(svc)
     }
 
+
+    func diagPtrs(_ tag: String, _ obj: UInt64, _ limit: Int) {
+        for off in stride(from: 0, to: limit, by: 8) {
+            let v = ds_kread64(obj + UInt64(off))
+            if v >= 0xffffff0000000000 && v < 0xfffffffe00000000 {
+                self.logmsg(String(format: "[SPTMDIAG] %@ +%x=%llx first=%llx", tag, off, v, ds_kread64(v)))
+            }
+        }
+    }
 
     // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
     func runSPTMDiag() {
