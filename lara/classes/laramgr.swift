@@ -526,7 +526,7 @@ final class laramgr: ObservableObject {
             let svc = get(0, d)
             if svc == 0 { self.logmsg("[SPTMDIAG] gpuprobe \(name): no service"); continue }
             var conn: UInt32 = 0
-            let kr = open(svc, mach_task_self_, 0, &conn)
+            let kr = open(svc, mach_task_self_, 1, &conn)
             self.logmsg("[SPTMDIAG] gpuprobe \(name): svc=\(svc) open_kr=\(kr) conn=\(conn)")
             if kr == 0 && conn != 0 {
                 let inVals: [UInt64] = [0, 0, 0, 0, 0, 0, 0, 0]
