@@ -254,7 +254,10 @@ final class laramgr: ObservableObject {
                     globallogger.log(String(format: "(ds) kernel_base:  0x%llx", self.kernbase))
                     globallogger.log(String(format: "(ds) kernel_slide: 0x%llx", self.kernslide))
                     globallogger.divider()
-                    self.runSPTMDiag()
+                    self.rcinit(process: "SpringBoard", migbypass: false) { [weak self] ok in
+                        self?.logmsg("[SPTMDIAG] rcinit ok=\(ok)")
+                        self?.runSPTMDiag()
+                    }
                     if !self.sceneIsActive {
                         // The carrier was suspended (or refused setup) while
                         // backgrounded; allow the foreground path to restore it.
