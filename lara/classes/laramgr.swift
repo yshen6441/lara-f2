@@ -446,6 +446,21 @@ final class laramgr: ObservableObject {
     func diagTriggerMetal() {
         guard let dev = MTLCreateSystemDefaultDevice() else { self.logmsg("[SPTMDIAG] metal no device"); return }
         self.logmsg("[SPTMDIAG] metal dev=\(dev.name)")
+        var rpso: MTLRenderPipelineState? = nil
+        var rtex: MTLTexture? = nil
+        let rsrc = "#include <metal_stdlib>\nusing namespace metal;\nvertex float4 vmain(uint vid [[vertex_id]]) { return float4(float(vid), 0.0, 0.0, 1.0); }\nfragment float4 fmain() { return float4(1.0, 0.0, 0.0, 1.0); }\n"
+        if let lib = try? dev.makeLibrary(source: rsrc, options: nil),
+           let vf = lib.makeFunction(name: "vmain"), let ff = lib.makeFunction(name: "fmain") {
+            let pd = MTLRenderPipelineDescriptor()
+            pd.vertexFunction = vf
+            pd.fragmentFunction = ff
+            pd.colorAttachments[0].pixelFormat = .bgra8Unorm
+            rpso = try? dev.makeRenderPipelineState(descriptor: pd)
+        }
+        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: 64, height: 64, mipmapped: false)
+        td.usage = [.renderTarget]
+        rtex = dev.makeTexture(descriptor: td)
+        self.logmsg("[SPTMDIAG] metal render pso=\(rpso != nil ? 1 : 0) tex=\(rtex != nil ? 1 : 0)")
         let cp = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sptm_race.checkpoint")
         if FileManager.default.fileExists(atPath: cp.path) { self.logmsg("[SPTMDIAG] previous trigger checkpoint present (possible panic)") }
         self.diagSptmCounters("before")
@@ -488,6 +503,32 @@ final class laramgr: ObservableObject {
                     usleep(40000)
                 }
                 self.logmsg("[SPTMDIAG] metal idlewake done n=\(n)")
+            }
+            if let pso = rpso, let tex = rtex {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    guard let rq = dev.makeCommandQueue() else { return }
+                    var rn = 0
+                    let rt0 = Date()
+                    while !stop.stop && Date().timeIntervalSince(rt0) < 30 {
+                        autoreleasepool {
+                            let cb = rq.makeCommandBuffer()
+                            let rp = MTLRenderPassDescriptor()
+                            rp.colorAttachments[0].texture = tex
+                            rp.colorAttachments[0].loadAction = .clear
+                            rp.colorAttachments[0].storeAction = .dontCare
+                            rp.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
+                            if let enc = cb?.makeRenderCommandEncoder(descriptor: rp) {
+                                enc.setRenderPipelineState(pso)
+                                enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+                                enc.endEncoding()
+                            }
+                            cb?.commit()
+                            cb?.waitUntilCompleted()
+                        }
+                        rn += 1
+                    }
+                    self.logmsg("[SPTMDIAG] metal render churn done n=\(rn)")
+                }
             }
             self.logmsg("[SPTMDIAG] metal trigger armed 30s aggressive (after 6s control)")
             DispatchQueue.global().asyncAfter(deadline: .now() + 31) {
