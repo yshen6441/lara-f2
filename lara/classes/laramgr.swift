@@ -683,6 +683,34 @@ final class DiagStop { var stop = false }
             for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { hd += String(format: " +%x=%llx", off, ds_kread64(uatH + UInt64(off))) }
             self.dlog(hd)
         }
+        if uatH >= 0xffffff0000000000 {
+            let hb = uatH
+            self.dlog("[SPTMDIAG] Hsample armed (36s, 200ms)")
+            DispatchQueue.global(qos: .utility).async {
+                let nq = 0x30
+                var last = [UInt64](repeating: 0, count: nq)
+                var changes = [Int](repeating: 0, count: nq)
+                var lockNZ = 0
+                var started = false
+                let deadline = Date().addingTimeInterval(36)
+                while Date() < deadline {
+                    var cur = [UInt64](repeating: 0, count: nq)
+                    for k in 0..<nq { cur[k] = ds_kread64(hb + UInt64(k * 8)) }
+                    if started {
+                        for k in 0..<nq where cur[k] != last[k] { changes[k] += 1; last[k] = cur[k] }
+                    } else { last = cur; started = true }
+                    if cur[0x60 / 8] != 0 { lockNZ += 1 }
+                    usleep(200_000)
+                }
+                var s = "[SPTMDIAG] Hsample changes:"
+                for k in 0..<nq where changes[k] > 0 { s += String(format: " +%x:%d", k * 8, changes[k]) }
+                self.dlog(s)
+                var v = "[SPTMDIAG] Hsample last:"
+                for k in 0..<nq where changes[k] > 0 { v += String(format: " +%x=%llx", k * 8, last[k]) }
+                self.dlog(v)
+                self.dlog("[SPTMDIAG] Hsample lockNZ=\(lockNZ)")
+            }
+        }
         self.dlog("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
         self.dlog(String(format: "[SPTMDIAG] iouat_status=0x%08x (1=on,2=off) iouat_mode=0x%016llx v6a8=0x%016llx v6a0=0x%016llx", st, mode, v6a8, v6a0))
         self.dlog(String(format: "[SPTMDIAG] gpu_obj=0x%016llx uat_state=0x%016llx", gpuobj, uat))
