@@ -455,41 +455,52 @@ final class laramgr: ObservableObject {
         let snapA0 = self.diagAgxKobj != 0 ? self.diagSnap(self.diagAgxKobj, 0x800) : []
         try? "SPTMRACE".write(to: cp, atomically: true, encoding: .utf8)
         let stop = DiagStop()
-        DispatchQueue.global(qos: .userInitiated).async {
-            var n = 0
-            let t0 = Date()
-            while !stop.stop && Date().timeIntervalSince(t0) < 15 {
-                autoreleasepool { _ = dev.makeCommandQueue() }
-                n += 1
-                usleep(2000)
-            }
-            self.logmsg("[SPTMDIAG] metal churn done n=\(n)")
-        }
-        DispatchQueue.global(qos: .utility).async {
-            guard let q = dev.makeCommandQueue() else { return }
-            var n = 0
-            let t0 = Date()
-            while !stop.stop && Date().timeIntervalSince(t0) < 15 {
-                autoreleasepool {
-                    if let cb = q.makeCommandBuffer() { cb.commit(); cb.waitUntilCompleted() }
-                }
-                n += 1
-                usleep(200000)
-            }
-            self.logmsg("[SPTMDIAG] metal idlewake done n=\(n)")
-        }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
-            stop.stop = true
-            self.diagSptmCounters("after")
-            let snapG1 = self.diagSnap(gbase, 0x800)
-            self.diagDiffSnap("ioat_globals", gbase, snapG0, snapG1)
+        self.logmsg("[SPTMDIAG] metal control wait 6s (no trigger)")
+        DispatchQueue.global().asyncAfter(deadline: .now() + 6) {
+            let snapGc = self.diagSnap(gbase, 0x800)
+            self.diagDiffSnap("ctrl_ioat", gbase, snapG0, snapGc)
             if self.diagAgxKobj != 0 && !snapA0.isEmpty {
-                let snapA1 = self.diagSnap(self.diagAgxKobj, 0x800)
-                self.diagDiffSnap("agxobj", self.diagAgxKobj, snapA0, snapA1)
+                let snapAc = self.diagSnap(self.diagAgxKobj, 0x800)
+                self.diagDiffSnap("ctrl_agxobj", self.diagAgxKobj, snapA0, snapAc)
             }
-            try? FileManager.default.removeItem(at: cp)
+            DispatchQueue.global(qos: .userInitiated).async {
+                var n = 0
+                let t0 = Date()
+                while !stop.stop && Date().timeIntervalSince(t0) < 15 {
+                    autoreleasepool { _ = dev.makeCommandQueue() }
+                    n += 1
+                    usleep(2000)
+                }
+                self.logmsg("[SPTMDIAG] metal churn done n=\(n)")
+            }
+            DispatchQueue.global(qos: .utility).async {
+                guard let q = dev.makeCommandQueue() else { return }
+                var n = 0
+                let t0 = Date()
+                while !stop.stop && Date().timeIntervalSince(t0) < 15 {
+                    autoreleasepool {
+                        if let cb = q.makeCommandBuffer() { cb.commit(); cb.waitUntilCompleted() }
+                    }
+                    n += 1
+                    usleep(200000)
+                }
+                self.logmsg("[SPTMDIAG] metal idlewake done n=\(n)")
+            }
+            self.logmsg("[SPTMDIAG] metal trigger armed 16s (after 6s control)")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
+                stop.stop = true
+                self.diagSptmCounters("after")
+                let snapG1 = self.diagSnap(gbase, 0x800)
+                self.diagDiffSnap("ioat_globals", gbase, snapGc, snapG1)
+                if self.diagAgxKobj != 0 && !snapA0.isEmpty {
+                    let snapA1 = self.diagSnap(self.diagAgxKobj, 0x800)
+                    if snapAc.count == snapA1.count {
+                        self.diagDiffSnap("agxobj", self.diagAgxKobj, snapAc, snapA1)
+                    }
+                }
+                try? FileManager.default.removeItem(at: cp)
+            }
         }
-        self.logmsg("[SPTMDIAG] metal trigger armed 16s")
     }
 
     func diagIOGPUProbe() {
