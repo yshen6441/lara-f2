@@ -400,11 +400,29 @@ final class laramgr: ObservableObject {
         }
     }
 
+    func diagSptmCounter(_ name: String) -> UInt64 {
+        var v: UInt64 = 0
+        var sz = MemoryLayout<UInt64>.size
+        let r = name.withCString { sysctlbyname($0, &v, &sz, nil, 0) }
+        return r == 0 ? v : 0xdeadbeefdeadbeef
+    }
+
+    func diagSptmCounters(_ tag: String) {
+        let names = ["RETYPES", "SWWA_TLBI_ASID", "SWWA_TLBI_ALL", "UAT_UNMAP_PROCESSED", "UAT_UNMAP_MARKED", "UAT_UNMAP_UNMARKED"]
+        var line = "[SPTMDIAG] sptmctr \(tag):"
+        for n in names {
+            let v = self.diagSptmCounter("kern.sptm.event_counters." + n)
+            line += String(format: " %@=%llu", n, v)
+        }
+        self.logmsg(line)
+    }
+
     func diagTriggerMetal() {
         guard let dev = MTLCreateSystemDefaultDevice() else { self.logmsg("[SPTMDIAG] metal no device"); return }
         self.logmsg("[SPTMDIAG] metal dev=\(dev.name)")
         let cp = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sptm_race.checkpoint")
         if FileManager.default.fileExists(atPath: cp.path) { self.logmsg("[SPTMDIAG] previous trigger checkpoint present (possible panic)") }
+        self.diagSptmCounters("before")
         try? "SPTMRACE".write(to: cp, atomically: true, encoding: .utf8)
         let stop = DiagStop()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -432,6 +450,7 @@ final class laramgr: ObservableObject {
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
             stop.stop = true
+            self.diagSptmCounters("after")
             try? FileManager.default.removeItem(at: cp)
         }
         self.logmsg("[SPTMDIAG] metal trigger armed 16s")
