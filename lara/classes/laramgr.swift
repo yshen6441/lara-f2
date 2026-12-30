@@ -464,31 +464,33 @@ final class laramgr: ObservableObject {
                 snapAc = self.diagSnap(self.diagAgxKobj, 0x800)
                 self.diagDiffSnap("ctrl_agxobj", self.diagAgxKobj, snapA0, snapAc)
             }
-            DispatchQueue.global(qos: .userInitiated).async {
-                var n = 0
-                let t0 = Date()
-                while !stop.stop && Date().timeIntervalSince(t0) < 15 {
-                    autoreleasepool { _ = dev.makeCommandQueue() }
-                    n += 1
-                    usleep(2000)
+            for tid in 0..<4 {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var n = 0
+                    let t0 = Date()
+                    while !stop.stop && Date().timeIntervalSince(t0) < 30 {
+                        autoreleasepool { _ = dev.makeCommandQueue() }
+                        n += 1
+                        usleep(2000)
+                    }
+                    self.logmsg("[SPTMDIAG] metal churn done tid=\(tid) n=\(n)")
                 }
-                self.logmsg("[SPTMDIAG] metal churn done n=\(n)")
             }
             DispatchQueue.global(qos: .utility).async {
                 guard let q = dev.makeCommandQueue() else { return }
                 var n = 0
                 let t0 = Date()
-                while !stop.stop && Date().timeIntervalSince(t0) < 15 {
+                while !stop.stop && Date().timeIntervalSince(t0) < 30 {
                     autoreleasepool {
                         if let cb = q.makeCommandBuffer() { cb.commit(); cb.waitUntilCompleted() }
                     }
                     n += 1
-                    usleep(200000)
+                    usleep(40000)
                 }
                 self.logmsg("[SPTMDIAG] metal idlewake done n=\(n)")
             }
-            self.logmsg("[SPTMDIAG] metal trigger armed 16s (after 6s control)")
-            DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
+            self.logmsg("[SPTMDIAG] metal trigger armed 30s aggressive (after 6s control)")
+            DispatchQueue.global().asyncAfter(deadline: .now() + 31) {
                 stop.stop = true
                 self.diagSptmCounters("after")
                 let snapG1 = self.diagSnap(gbase, 0x800)
