@@ -64,6 +64,7 @@ private func clearImmutableForOverwriteIfNeeded(path: String) -> String? {
 }
 
 final class laramgr: ObservableObject {
+    var diagAgxKobj: UInt64 = 0
     // Not observed by any view; keeping it out of @Published avoids invalidating
     // every mgr observer on each log line. Bounded because LogsView uses lara.log.
     var log: String = ""
@@ -372,6 +373,7 @@ final class laramgr: ObservableObject {
         if svc == 0 { self.logmsg("[SPTMDIAG] agx service none"); return }
         let tk = ds_krw_task()
         let kobj = task_get_ipc_port_kobject(tk, svc)
+        self.diagAgxKobj = kobj
         self.logmsg(String(format: "[SPTMDIAG] agx task=%llx kobj=%llx", tk, kobj))
         if kobj != 0 {
             self.diagDumpObject("agxobj", kobj)
@@ -420,12 +422,34 @@ final class laramgr: ObservableObject {
         self.logmsg(line)
     }
 
+    func diagSnap(_ base: UInt64, _ len: Int) -> [UInt64] {
+        var a = [UInt64]()
+        a.reserveCapacity(len / 8)
+        for off in stride(from: 0, to: len, by: 8) { a.append(ds_kread64(base + UInt64(off))) }
+        return a
+    }
+
+    func diagDiffSnap(_ tag: String, _ base: UInt64, _ a: [UInt64], _ b: [UInt64]) {
+        var n = 0
+        for i in 0..<min(a.count, b.count) {
+            if a[i] != b[i] {
+                self.logmsg(String(format: "[SPTMDIAG] diff %@ +%x %llx -> %llx", tag, i * 8, a[i], b[i]))
+                n += 1
+            }
+        }
+        self.logmsg("[SPTMDIAG] diff \(tag) changed=\(n) of \(a.count)")
+    }
+
     func diagTriggerMetal() {
         guard let dev = MTLCreateSystemDefaultDevice() else { self.logmsg("[SPTMDIAG] metal no device"); return }
         self.logmsg("[SPTMDIAG] metal dev=\(dev.name)")
         let cp = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("sptm_race.checkpoint")
         if FileManager.default.fileExists(atPath: cp.path) { self.logmsg("[SPTMDIAG] previous trigger checkpoint present (possible panic)") }
         self.diagSptmCounters("before")
+        let slide = self.kernslide
+        let gbase = 0xfffffff00ad76000 + slide
+        let snapG0 = self.diagSnap(gbase, 0x800)
+        let snapA0 = self.diagAgxKobj != 0 ? self.diagSnap(self.diagAgxKobj, 0x800) : []
         try? "SPTMRACE".write(to: cp, atomically: true, encoding: .utf8)
         let stop = DiagStop()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -454,6 +478,12 @@ final class laramgr: ObservableObject {
         DispatchQueue.global().asyncAfter(deadline: .now() + 16) {
             stop.stop = true
             self.diagSptmCounters("after")
+            let snapG1 = self.diagSnap(gbase, 0x800)
+            self.diagDiffSnap("ioat_globals", gbase, snapG0, snapG1)
+            if self.diagAgxKobj != 0 && !snapA0.isEmpty {
+                let snapA1 = self.diagSnap(self.diagAgxKobj, 0x800)
+                self.diagDiffSnap("agxobj", self.diagAgxKobj, snapA0, snapA1)
+            }
             try? FileManager.default.removeItem(at: cp)
         }
         self.logmsg("[SPTMDIAG] metal trigger armed 16s")
