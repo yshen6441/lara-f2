@@ -553,9 +553,13 @@ final class DiagStop { var stop = false }
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
         DispatchQueue.global(qos: .userInitiated).async {
-            var r = lara_root_gpu_probe("usermanagerd")
-            if r != 0 { r = lara_root_gpu_probe("apfs_iosd") }
-            self.logmsg("[SPTMDIAG] rootgpu ret=\(r)")
+            if let sb = self.sbProc {
+                let p = Unmanaged.passUnretained(sb).toOpaque()
+                let g = lara_gpu_probe_with_rc(p)
+                self.logmsg("[SPTMDIAG] sbprobe ret=\(g)")
+            } else {
+                self.logmsg("[SPTMDIAG] sbprobe no sbProc")
+            }
         }
         DispatchQueue.global(qos: .userInitiated).async {
             let n = lara_proc_census()
