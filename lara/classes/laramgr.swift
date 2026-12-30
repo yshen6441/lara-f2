@@ -318,29 +318,70 @@ final class laramgr: ObservableObject {
         guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY) else { return }
         typealias MatchingFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
         typealias GetSvcFn = @convention(c) (UInt32, UnsafeRawPointer?) -> UInt32
+        typealias IterFn = @convention(c) (UInt32, UnsafePointer<CChar>, UnsafeMutablePointer<UInt32>) -> Int32
+        typealias NextFn = @convention(c) (UInt32) -> UInt32
         typealias GetIDFn = @convention(c) (UInt32, UnsafeMutablePointer<UInt64>) -> Int32
         typealias GetNameFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>) -> Int32
+        typealias ParentFn = @convention(c) (UInt32, UnsafePointer<CChar>, UnsafeMutablePointer<UInt32>) -> Int32
         typealias ReleaseFn = @convention(c) (UInt32) -> Int32
         guard let sMatch = dlsym(h, "IOServiceMatching"), let sGet = dlsym(h, "IOServiceGetMatchingService"),
+              let sChild = dlsym(h, "IORegistryEntryGetChildIterator"), let sNext = dlsym(h, "IOIteratorNext"),
               let sID = dlsym(h, "IORegistryEntryGetRegistryEntryID"), let sName = dlsym(h, "IORegistryEntryGetName"),
-              let sRel = dlsym(h, "IOObjectRelease") else { return }
+              let sParent = dlsym(h, "IORegistryEntryGetParentEntry"), let sRel = dlsym(h, "IOObjectRelease") else { return }
         let match = unsafeBitCast(sMatch, to: MatchingFn.self)
         let get = unsafeBitCast(sGet, to: GetSvcFn.self)
+        let childIter = unsafeBitCast(sChild, to: IterFn.self)
+        let next = unsafeBitCast(sNext, to: NextFn.self)
         let getID = unsafeBitCast(sID, to: GetIDFn.self)
         let getName = unsafeBitCast(sName, to: GetNameFn.self)
+        let parentFn = unsafeBitCast(sParent, to: ParentFn.self)
         let rel = unsafeBitCast(sRel, to: ReleaseFn.self)
-        for cls in ["AGXAcceleratorG13P", "AGXAcceleratorG13", "AGXAccelerator", "IOGPUDevice", "IOGPU"] {
-            guard let d = cls.withCString({ match($0) }) else { continue }
-            let svc = get(0, d)
-            if svc == 0 { self.logmsg("[SPTMDIAG] ioreg \(cls): none"); continue }
-            var eid: UInt64 = 0
-            _ = getID(svc, &eid)
-            var nameBuf = [CChar](repeating: 0, count: 128)
-            _ = getName(svc, &nameBuf)
-            self.logmsg("[SPTMDIAG] ioreg \(cls): \(String(cString: nameBuf)) id=\(eid)")
-            _ = rel(svc)
+        func nm(_ e: UInt32) -> String {
+            var b = [CChar](repeating: 0, count: 128)
+            _ = getName(e, &b)
+            return String(cString: b)
         }
+        func eid(_ e: UInt32) -> UInt64 {
+            var v: UInt64 = 0
+            _ = getID(e, &v)
+            return v
+        }
+        func dumpChildren(_ e: UInt32, _ tag: String) {
+            var it: UInt32 = 0
+            let kr = "IOService".withCString { childIter(e, $0, &it) }
+            if kr != 0 { self.logmsg("[SPTMDIAG] \(tag) children kr=\(kr)"); return }
+            var n = 0
+            while true {
+                let c = next(it)
+                if c == 0 { break }
+                self.logmsg("[SPTMDIAG] \(tag) child: \(nm(c)) id=\(eid(c))")
+                n += 1
+                if n > 60 { break }
+                _ = rel(c)
+            }
+            _ = rel(it)
+        }
+        var svc: UInt32 = 0
+        for cls in ["AGXAcceleratorG13", "AGXAccelerator", "IOGPU"] {
+            if let d = cls.withCString({ match($0) }) {
+                let s0 = get(0, d)
+                if s0 != 0 { svc = s0; self.logmsg("[SPTMDIAG] agx matched cls=\(cls) svc=\(s0) name=\(nm(s0)) id=\(eid(s0))"); break }
+            }
+        }
+        if svc == 0 { self.logmsg("[SPTMDIAG] agx service none"); return }
+        dumpChildren(svc, "agx")
+        var parent: UInt32 = 0
+        let kp = "IOService".withCString { parentFn(svc, $0, &parent) }
+        if kp == 0 && parent != 0 {
+            self.logmsg("[SPTMDIAG] agx parent: \(nm(parent)) id=\(eid(parent))")
+            dumpChildren(parent, "agxparent")
+            _ = rel(parent)
+        } else {
+            self.logmsg("[SPTMDIAG] agx parent kr=\(kp)")
+        }
+        _ = rel(svc)
     }
+
 
     // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
     func runSPTMDiag() {
@@ -359,6 +400,10 @@ final class laramgr: ObservableObject {
             globs += String(format: " +%x=%llx", off, ds_kread64(0xfffffff00ad76000 + slide + UInt64(off)))
         }
         self.logmsg(globs)
+        let v6b0 = ds_kread64(0xfffffff00ad76000 + slide + 0x6b0)
+        let v6b8 = ds_kread64(0xfffffff00ad76000 + slide + 0x6b8)
+        if v6b0 >= 0xffffff0000000000 { self.diagDumpObject("g6b0", v6b0) }
+        if v6b8 >= 0xffffff0000000000 { self.diagDumpObject("g6b8", v6b8) }
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
         if gpuobj != 0 {
