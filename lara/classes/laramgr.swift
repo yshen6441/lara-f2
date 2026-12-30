@@ -295,6 +295,53 @@ final class laramgr: ObservableObject {
         }
     }
     
+    func diagDumpObject(_ tag: String, _ obj: UInt64) {
+        var head = "[SPTMDIAG] \(tag) head:"
+        for off in stride(from: 0, through: 0x40, by: 8) {
+            head += String(format: " +%x=%llx", off, ds_kread64(obj + UInt64(off)))
+        }
+        self.logmsg(head)
+        var body = "[SPTMDIAG] \(tag) body:"
+        for off in stride(from: 0x1e0, through: 0x320, by: 8) {
+            body += String(format: " +%x=%llx", off, ds_kread64(obj + UInt64(off)))
+        }
+        self.logmsg(body)
+        var watch = "[SPTMDIAG] \(tag) ptrv:"
+        for off in stride(from: 0x1e0, through: 0x320, by: 8) {
+            let v = ds_kread64(obj + UInt64(off))
+            if v >= 0xffffff0000000000 { watch += String(format: " %x->%llx", off, ds_kread64(v)) }
+        }
+        self.logmsg(watch)
+    }
+
+    func diagIOKit() {
+        guard let h = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY) else { return }
+        typealias MatchingFn = @convention(c) (UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
+        typealias GetSvcFn = @convention(c) (UInt32, UnsafeRawPointer?) -> UInt32
+        typealias GetIDFn = @convention(c) (UInt32, UnsafeMutablePointer<UInt64>) -> Int32
+        typealias GetNameFn = @convention(c) (UInt32, UnsafeMutablePointer<CChar>) -> Int32
+        typealias ReleaseFn = @convention(c) (UInt32) -> Int32
+        guard let sMatch = dlsym(h, "IOServiceMatching"), let sGet = dlsym(h, "IOServiceGetMatchingService"),
+              let sID = dlsym(h, "IORegistryEntryGetRegistryEntryID"), let sName = dlsym(h, "IORegistryEntryGetName"),
+              let sRel = dlsym(h, "IOObjectRelease") else { return }
+        let match = unsafeBitCast(sMatch, to: MatchingFn.self)
+        let get = unsafeBitCast(sGet, to: GetSvcFn.self)
+        let getID = unsafeBitCast(sID, to: GetIDFn.self)
+        let getName = unsafeBitCast(sName, to: GetNameFn.self)
+        let rel = unsafeBitCast(sRel, to: ReleaseFn.self)
+        for cls in ["AGXAcceleratorG13P", "AGXAcceleratorG13", "AGXAccelerator", "IOGPUDevice", "IOGPU"] {
+            guard let d = cls.withCString({ match($0) }) else { continue }
+            let svc = get(0, d)
+            if svc == 0 { self.logmsg("[SPTMDIAG] ioreg \(cls): none"); continue }
+            var eid: UInt64 = 0
+            _ = getID(svc, &eid)
+            var nameBuf = [CChar](repeating: 0, count: 128)
+            _ = getName(svc, &nameBuf)
+            self.logmsg("[SPTMDIAG] ioreg \(cls): \(String(cString: nameBuf)) id=\(eid)")
+            _ = rel(svc)
+        }
+    }
+
     // SPTM / IOUAT diagnostic snapshot (A14 iPhone13,1 / 24A446 static addresses, slide added)
     func runSPTMDiag() {
         let slide = self.kernslide
@@ -307,6 +354,13 @@ final class laramgr: ObservableObject {
         self.logmsg("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
         self.logmsg(String(format: "[SPTMDIAG] iouat_status=0x%08x (1=on,2=off) iouat_mode=0x%016llx v6a8=0x%016llx v6a0=0x%016llx", st, mode, v6a8, v6a0))
         self.logmsg(String(format: "[SPTMDIAG] gpu_obj=0x%016llx uat_state=0x%016llx", gpuobj, uat))
+        var globs = "[SPTMDIAG] globs:"
+        for off in [0x690, 0x698, 0x6a0, 0x6a8, 0x6b0, 0x6b8] {
+            globs += String(format: " +%x=%llx", off, ds_kread64(0xfffffff00ad76000 + slide + UInt64(off)))
+        }
+        self.logmsg(globs)
+        if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
+        self.diagIOKit()
         if gpuobj != 0 {
             var head = "[SPTMDIAG] obj:"
             for off in stride(from: 0, through: 0x40, by: 8) {
