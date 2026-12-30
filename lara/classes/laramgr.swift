@@ -639,6 +639,16 @@ final class DiagStop { var stop = false }
             globs += String(format: " +%x=%llx", off, ds_kread64(0xfffffff00ad76000 + slide + UInt64(off)))
         }
         self.logmsg(globs)
+        // v22: enable IOUAT debug logging (byte 0xad766a0: bit0 verbose map/unmap, bit1 set/remove ctx id)
+        let dbgAddr = 0xfffffff00ad766a0 + slide
+        let dbgOld = ds_kread8(dbgAddr)
+        if (dbgOld & 0x2) == 0 {
+            ds_kwrite8(dbgAddr, dbgOld | 3)
+            let dbgNew = ds_kread8(dbgAddr)
+            self.logmsg(String(format: "[SPTMDIAG] iouat dbg byte 0xad766a0: 0x%02x -> 0x%02x", dbgOld, dbgNew))
+        } else {
+            self.logmsg(String(format: "[SPTMDIAG] iouat dbg byte 0xad766a0 already 0x%02x", dbgOld))
+        }
         let v6b0 = ds_kread64(0xfffffff00ad76000 + slide + 0x6b0)
         let v6b8 = ds_kread64(0xfffffff00ad76000 + slide + 0x6b8)
         if v6b0 >= 0xffffff0000000000 { self.diagDumpObject("g6b0", v6b0) }
