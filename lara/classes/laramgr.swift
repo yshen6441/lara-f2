@@ -673,42 +673,55 @@ final class DiagStop { var stop = false }
         let gpuobj = ds_kread64(0xfffffff007c52578 + slide)
         let uat = ds_kread64(0xfffffff0270921b8 + slide)
         // v26: SPTM runtime base = kernbase - 0x20000000 (from panic log SPTM load address);
-        // static H-pointer 0xfffffff0270921b8 is at SPTM image offset 0x8e1b8 (relative to __TEXT 0x27004000).
-        let hptrAddr = self.kernbase - 0x20000000 + 0x8e1b8
-        let uatH = ds_kread64(hptrAddr)
-        self.dlog(String(format: "[SPTMDIAG] Hptr addr=0x%016llx val=0x%016llx slide_ver=0x%016llx", hptrAddr, uatH, uat))
-        if uatH >= 0xffffff0000000000 {
-            var hd = "[SPTMDIAG] H:"
-            for off in stride(from: 0, to: 0x40, by: 8) { hd += String(format: " +%x=%llx", off, ds_kread64(uatH + UInt64(off))) }
-            for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { hd += String(format: " +%x=%llx", off, ds_kread64(uatH + UInt64(off))) }
-            self.dlog(hd)
-        }
-        if uatH >= 0xffffff0000000000 {
-            let hb = uatH
-            self.dlog("[SPTMDIAG] Hsample armed (36s, 200ms)")
-            DispatchQueue.global(qos: .utility).async {
-                let nq = 0x30
-                var last = [UInt64](repeating: 0, count: nq)
-                var changes = [Int](repeating: 0, count: nq)
-                var lockNZ = 0
-                var started = false
-                let deadline = Date().addingTimeInterval(36)
-                while Date() < deadline {
-                    var cur = [UInt64](repeating: 0, count: nq)
-                    for k in 0..<nq { cur[k] = ds_kread64(hb + UInt64(k * 8)) }
-                    if started {
-                        for k in 0..<nq where cur[k] != last[k] { changes[k] += 1; last[k] = cur[k] }
-                    } else { last = cur; started = true }
-                    if cur[0x60 / 8] != 0 { lockNZ += 1 }
-                    usleep(200_000)
+        // static global [0xfffffff0270921b8] is G, at SPTM image offset 0x8e1b8.
+        let gptrAddr = self.kernbase - 0x20000000 + 0x8e1b8
+        let uatG = ds_kread64(gptrAddr)
+        self.dlog(String(format: "[SPTMDIAG] Gptr addr=0x%016llx val=0x%016llx slide_ver=0x%016llx", gptrAddr, uatG, uat))
+        if uatG >= 0xffffff0000000000 {
+            var gd = "[SPTMDIAG] G:"
+            for off in stride(from: 0, to: 0x40, by: 8) { gd += String(format: " +%x=%llx", off, ds_kread64(uatG + UInt64(off))) }
+            for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { gd += String(format: " +%x=%llx", off, ds_kread64(uatG + UInt64(off))) }
+            self.dlog(gd)
+            let hp = ds_kread64(uatG + 0x138)
+            self.dlog(String(format: "[SPTMDIAG] H=%016llx H0=%016llx H10=%016llx H18=%016llx H620=%016llx H638=%016llx", hp, ds_kread64(hp), ds_kread64(hp + 0x10), ds_kread64(hp + 0x18), ds_kread64(hp + 0x620), ds_kread64(hp + 0x638)))
+            if hp >= 0xffffff0000000000 {
+                DispatchQueue.global(qos: .userInitiated).async {
+                    var n = 0, fwc = 0, apc = 0, rises = 0
+                    var last: UInt64 = 0
+                    let deadline = Date().addingTimeInterval(30)
+                    while Date() < deadline {
+                        let v = ds_kread64(hp + 0x10)
+                        let f1 = (v >> 8) & 0xff
+                        let f0 = v & 0xff
+                        if f1 != 0 { fwc += 1 }
+                        if f0 != 0 { apc += 1 }
+                        if f1 != 0 && last == 0 { rises += 1 }
+                        last = f1
+                        n += 1
+                        if (n & 0xff) == 0 { usleep(100) }
+                    }
+                    self.dlog("[SPTMDIAG] Hlock n=\(n) fw=\(fwc) ap=\(apc) rises=\(rises)")
                 }
-                var s = "[SPTMDIAG] Hsample changes:"
-                for k in 0..<nq where changes[k] > 0 { s += String(format: " +%x:%d", k * 8, changes[k]) }
-                self.dlog(s)
-                var v = "[SPTMDIAG] Hsample last:"
-                for k in 0..<nq where changes[k] > 0 { v += String(format: " +%x=%llx", k * 8, last[k]) }
-                self.dlog(v)
-                self.dlog("[SPTMDIAG] Hsample lockNZ=\(lockNZ)")
+                DispatchQueue.global(qos: .utility).async {
+                    let offs: [UInt64] = [0x0, 0x10, 0x18, 0x620, 0x638]
+                    var lastv = [UInt64](repeating: 0, count: offs.count)
+                    var ch = [Int](repeating: 0, count: offs.count)
+                    var started = false
+                    let deadline = Date().addingTimeInterval(36)
+                    while Date() < deadline {
+                        var cur = [UInt64](repeating: 0, count: offs.count)
+                        for i in 0..<offs.count { cur[i] = ds_kread64(hp + offs[i]) }
+                        if started { for i in 0..<offs.count where cur[i] != lastv[i] { ch[i] += 1; lastv[i] = cur[i] } }
+                        else { lastv = cur; started = true }
+                        usleep(200_000)
+                    }
+                    var s = "[SPTMDIAG] Hsample changes:"
+                    for i in 0..<offs.count where ch[i] > 0 { s += String(format: " +%x:%d", offs[i], ch[i]) }
+                    self.dlog(s)
+                    var v = "[SPTMDIAG] Hsample last:"
+                    for i in 0..<offs.count where ch[i] > 0 { v += String(format: " +%x=%llx", offs[i], lastv[i]) }
+                    self.dlog(v)
+                }
             }
         }
         self.dlog("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
