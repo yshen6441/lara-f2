@@ -556,6 +556,10 @@ final class DiagStop { var stop = false }
             let r = lara_root_gpu_probe("dtdeviceinfod")
             self.logmsg("[SPTMDIAG] rootgpu ret=\(r)")
         }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let n = lara_proc_census()
+            self.logmsg("[SPTMDIAG] census n=\(n)")
+        }
         self.diagIOGPUProbe()
         self.diagTriggerMetal()
         if gpuobj != 0 {
