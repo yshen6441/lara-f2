@@ -400,19 +400,22 @@ final class laramgr: ObservableObject {
         }
     }
 
-    func diagSptmCounter(_ name: String) -> UInt64 {
+    func diagSptmCounter(_ name: String) -> (UInt64, Int32) {
         var v: UInt64 = 0
         var sz = MemoryLayout<UInt64>.size
+        errno = 0
         let r = name.withCString { sysctlbyname($0, &v, &sz, nil, 0) }
-        return r == 0 ? v : 0xdeadbeefdeadbeef
+        let e = errno
+        return r == 0 ? (v, 0) : (0xdeadbeefdeadbeef, e)
     }
 
     func diagSptmCounters(_ tag: String) {
         let names = ["RETYPES", "SWWA_TLBI_ASID", "SWWA_TLBI_ALL", "UAT_UNMAP_PROCESSED", "UAT_UNMAP_MARKED", "UAT_UNMAP_UNMARKED"]
         var line = "[SPTMDIAG] sptmctr \(tag):"
         for n in names {
-            let v = self.diagSptmCounter("kern.sptm.event_counters." + n)
-            line += String(format: " %@=%llu", n, v)
+            let (v, e) = self.diagSptmCounter("kern.sptm.event_counters." + n)
+            if e == 0 { line += String(format: " %@=%llu", n, v) }
+            else { line += String(format: " %@=ERR%u", n, e) }
         }
         self.logmsg(line)
     }
