@@ -672,6 +672,14 @@ final class DiagStop { var stop = false }
         let v6a0 = ds_kread64(0xfffffff00ad766a0 + slide)
         let gpuobj = ds_kread64(0xfffffff007c52578 + slide)
         let uat = ds_kread64(0xfffffff0270921b8 + slide)
+        let uat0 = ds_kread64(0xfffffff0270921b8)
+        self.dlog(String(format: "[SPTMDIAG] uat_ptr noslide=0x%016llx slide_ver=0x%016llx", uat0, uat))
+        if uat0 >= 0xffffff0000000000 {
+            var hd = "[SPTMDIAG] H:"
+            for off in stride(from: 0, to: 0x40, by: 8) { hd += String(format: " +%x=%llx", off, ds_kread64(uat0 + UInt64(off))) }
+            for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { hd += String(format: " +%x=%llx", off, ds_kread64(uat0 + UInt64(off))) }
+            self.dlog(hd)
+        }
         self.dlog("[SPTMDIAG] base=0x\(String(self.kernbase, radix: 16)) slide=0x\(String(slide, radix: 16))")
         self.dlog(String(format: "[SPTMDIAG] iouat_status=0x%08x (1=on,2=off) iouat_mode=0x%016llx v6a8=0x%016llx v6a0=0x%016llx", st, mode, v6a8, v6a0))
         self.dlog(String(format: "[SPTMDIAG] gpu_obj=0x%016llx uat_state=0x%016llx", gpuobj, uat))
