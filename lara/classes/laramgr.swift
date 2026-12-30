@@ -564,6 +564,57 @@ final class laramgr: ObservableObject {
                     let r9 = method(conn, 9, &sIn9, 1, nil, 0, nil, nil, nil, nil)
                     self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel9 kr=0x%08x", UInt32(bitPattern: r9)))
                 }
+                // v21: IOKit queue (sel6/7) + resource (sel8/9) churn over the open connection
+                let ichurnStop = DiagStop()
+                for tid in 0..<3 {
+                    DispatchQueue.global(qos: .userInitiated).async {
+                        var n = 0
+                        let t0 = Date()
+                        while !ichurnStop.stop && Date().timeIntervalSince(t0) < 30 {
+                            var qin = [UInt8](repeating: 0, count: 0x410)
+                            var qout = [UInt8](repeating: 0, count: 16)
+                            var qsz = 16
+                            let rq = qin.withUnsafeBytes { ip in
+                                qout.withUnsafeMutableBytes { op in
+                                    method(conn, 6, nil, 0, ip.baseAddress, 0x410, nil, nil, op.baseAddress, &qsz)
+                                }
+                            }
+                            if rq == 0 {
+                                let q = qout.withUnsafeBytes { $0.load(as: UInt64.self) }
+                                var sa: [UInt64] = [q]
+                                _ = method(conn, 7, &sa, 1, nil, 0, nil, nil, nil, nil)
+                                n += 1
+                            } else { usleep(500) }
+                        }
+                        self.logmsg("[SPTMDIAG] iokit qchurn done tid=\(tid) n=\(n)")
+                    }
+                }
+                for tid in 0..<2 {
+                    DispatchQueue.global(qos: .utility).async {
+                        var n = 0
+                        let t0 = Date()
+                        while !ichurnStop.stop && Date().timeIntervalSince(t0) < 30 {
+                            var rin = [UInt8](repeating: 0, count: 0x100)
+                            rin.withUnsafeMutableBytes { $0.storeBytes(of: UInt64(0x4000), toByteOffset: 72, as: UInt64.self) }
+                            var rout = [UInt8](repeating: 0, count: 0x1000)
+                            var rsz = 0x1000
+                            let rr = rin.withUnsafeBytes { ip in
+                                rout.withUnsafeMutableBytes { op in
+                                    method(conn, 8, nil, 0, ip.baseAddress, 0x100, nil, nil, op.baseAddress, &rsz)
+                                }
+                            }
+                            if rr == 0 {
+                                let rid = rout.withUnsafeBytes { $0.load(fromByteOffset: 36, as: UInt32.self) }
+                                var s9: [UInt64] = [UInt64(rid)]
+                                _ = method(conn, 9, &s9, 1, nil, 0, nil, nil, nil, nil)
+                                n += 1
+                            } else { usleep(500) }
+                        }
+                        self.logmsg("[SPTMDIAG] iokit rchurn done tid=\(tid) n=\(n)")
+                    }
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + 31) { ichurnStop.stop = true }
+                self.logmsg("[SPTMDIAG] iokit churn armed 30s (3 qthreads + 2 rthreads)")
             }
             _ = close(svc)
         }
