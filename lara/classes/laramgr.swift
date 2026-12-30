@@ -552,6 +552,10 @@ final class DiagStop { var stop = false }
         if v6b8 >= 0xffffff0000000000 { self.diagDumpObject("g6b8", v6b8) }
         if v6a8 >= 0xffffff0000000000 { self.diagDumpObject("v6a8", v6a8) }
         self.diagIOKit()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = lara_root_gpu_probe("dtdeviceinfod")
+            self.logmsg("[SPTMDIAG] rootgpu ret=\(r)")
+        }
         self.diagIOGPUProbe()
         self.diagTriggerMetal()
         if gpuobj != 0 {
