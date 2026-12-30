@@ -427,7 +427,8 @@ final class laramgr: ObservableObject {
                     var out = [UInt64](repeating: 0, count: 16)
                     var outCnt: UInt32 = 16
                     let r = scalar(conn, UInt32(sel), inVals, 8, &out, &outCnt)
-                    if r == 0 || outCnt > 0 || (r & 0xffff0000) != 0xe0000000 {
+                    let ru = UInt32(bitPattern: r)
+                    if r == 0 || outCnt > 0 || (ru & 0xffff0000) != 0xe0000000 {
                         self.logmsg(String(format: "[SPTMDIAG] gpuprobe sel=%d kr=0x%08x outCnt=%u out0=%llx out1=%llx", sel, r, outCnt, out[0], out[1]))
                     }
                 }
