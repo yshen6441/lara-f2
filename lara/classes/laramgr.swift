@@ -715,6 +715,16 @@ final class DiagStop { var stop = false }
             for off in stride(from: 0, to: 0x40, by: 8) { gd += String(format: " +%x=%llx", off, ds_kread64(uatG + UInt64(off))) }
             for off in [0x60, 0x78, 0x80, 0x82, 0x138, 0x1a0, 0x638] { gd += String(format: " +%x=%llx", off, ds_kread64(uatG + UInt64(off))) }
             self.dlog(gd)
+            let ttb = ds_kread64(uatG + 0x78)
+            var tb = "[SPTMDIAG] TTBAT ptr=0x\(String(ttb, radix: 16)):"
+            if ttb >= 0xffffff0000000000 { for i in 0..<8 { tb += String(format: " +%x=%llx", i * 8, ds_kread64(ttb + UInt64(i * 8))) } }
+            self.dlog(tb)
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 40) {
+                if ttb < 0xffffff0000000000 { return }
+                var tb2 = "[SPTMDIAG] TTBAT-post:"
+                for i in 0..<8 { tb2 += String(format: " +%x=%llx", i * 8, ds_kread64(ttb + UInt64(i * 8))) }
+                self.dlog(tb2)
+            }
             let hp = ds_kread64(uatG + 0x138)
             self.dlog(String(format: "[SPTMDIAG] H=%016llx H0=%016llx H10=%016llx H18=%016llx H620=%016llx H638=%016llx", hp, ds_kread64(hp), ds_kread64(hp + 0x10), ds_kread64(hp + 0x18), ds_kread64(hp + 0x620), ds_kread64(hp + 0x638)))
             if hp >= 0xffffff0000000000 {
