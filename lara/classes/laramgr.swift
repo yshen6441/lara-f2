@@ -803,6 +803,18 @@ final class DiagStop { var stop = false }
             self.dlog("[SPTMDIAG] census n=\(n)")
         }
         self.diagIOGPUProbe()
+        // v31: app lifecycle churn (Settings launch -> kill) to trigger EP10/EP11 ctx lifecycle
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 38) {
+            for i in 0..<8 {
+                let r = launch_app("com.apple.Preferences")
+                self.dlog("[SPTMDIAG] appcycle i=\(i) launch=\(r)")
+                usleep(900_000)
+                let p = find_process_pid("Preferences")
+                if p > 0 { kill(p, SIGKILL); self.dlog("[SPTMDIAG] appcycle i=\(i) killed=\(p)") }
+                usleep(600_000)
+            }
+            self.dlog("[SPTMDIAG] appcycle done")
+        }
         self.diagTriggerMetal()
         if gpuobj != 0 {
             var head = "[SPTMDIAG] obj:"
